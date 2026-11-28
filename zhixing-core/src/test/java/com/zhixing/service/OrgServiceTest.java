@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.MybatisConfiguration;
 import com.baomidou.mybatisplus.core.metadata.TableInfoHelper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zhixing.common.BusinessException;
+import com.zhixing.common.ErrorCode;
 import com.zhixing.common.auth.AuthChannel;
 import com.zhixing.common.auth.AuthContext;
 import com.zhixing.common.auth.CurrentUser;
@@ -50,6 +51,8 @@ class OrgServiceTest {
 
     private AuditRecorder audit;
 
+    private PermissionService permissionService;
+
     private OrgService service;
 
     private static final CurrentUser ROOT = new CurrentUser(1L, "root", "ADMIN", AuthChannel.WEB);
@@ -74,7 +77,9 @@ class OrgServiceTest {
         kbMapper = mock(KbKnowledgeBaseMapper.class);
         userMapper = mock(AuthUserMapper.class);
         audit = mock(AuditRecorder.class);
-        service = new OrgService(orgMapper, orgMemberMapper, kbMapper, userMapper, audit, new ObjectMapper());
+        permissionService = mock(PermissionService.class);
+        service = new OrgService(orgMapper, orgMemberMapper, kbMapper, userMapper, audit, new ObjectMapper(),
+                permissionService);
         AuthContext.set(ROOT);
     }
 
@@ -229,9 +234,11 @@ class OrgServiceTest {
     // ===== PUT 库归属差量 =====
 
     @Test
-    void putKbs_差量ASSIGN_UNASSIGN落ORG_CHANGE_不存在库拒绝() {
+    void putKbs_组织管理员认领无归属库走CAS_不存在库拒绝() {
+        AuthContext.set(ORG_A_ADMIN);
         stubOrgAdminMembership(9L, ORG_A_ADMIN.id());
         when(orgMapper.selectById(9L)).thenReturn(org(9L, "售后部"));
+        when(kbMapper.assignUnowned(12L, 9L)).thenReturn(1);
         KbKnowledgeBase kb1 = new KbKnowledgeBase();
         kb1.setId(11L);
         kb1.setName("售后手册库");
@@ -243,15 +250,111 @@ class OrgServiceTest {
         when(kbMapper.selectById(12L)).thenReturn(kb2);
         when(kbMapper.selectList(any())).thenReturn(List.of(kb1));
 
-        // 目标：11（existing 保留，无变更）+ 12（新增 ASSIGN）→ 仅 12 一次 updateById
+        // 目标：11（existing 保留，无变更）+ 12（无归属 → 认领须过库管理员门禁 → CAS）
         service.putKbs(9L, new OrgService.PutKbsRequest(List.of(11L, 12L)));
-        verify(kbMapper, org.mockito.Mockito.times(1)).updateById(any(KbKnowledgeBase.class));
+        verify(permissionService).requireKbAdmin(12L);
+        verify(kbMapper).assignUnowned(12L, 9L);
+        verify(kbMapper, never()).updateById(any(KbKnowledgeBase.class));
         ArgumentCaptor<String> action = ArgumentCaptor.forClass(String.class);
         verify(audit).record(any(), any(), action.capture(), any(), any(), any(), any());
         assertThat(action.getValue()).isEqualTo("ORG_CHANGE");
 
         assertThatThrownBy(() -> service.putKbs(9L, new OrgService.PutKbsRequest(List.of(999L))))
                 .isInstanceOf(BusinessException.class);
+    }
+
+    @Test
+    void putKbs_组织管理员改挂他组织库拒绝且零副作用() {
+        AuthContext.set(ORG_A_ADMIN);
+        stubOrgAdminMembership(9L, ORG_A_ADMIN.id());
+        when(orgMapper.selectById(9L)).thenReturn(org(9L, "售后部"));
+        KbKnowledgeBase foreign = new KbKnowledgeBase();
+        foreign.setId(21L);
+        foreign.setName("研发内部库");
+        foreign.setOrgId(8L);
+        when(kbMapper.selectById(21L)).thenReturn(foreign);
+        when(kbMapper.selectList(any())).thenReturn(List.of());
+
+        assertThatThrownBy(() -> service.putKbs(9L, new OrgService.PutKbsRequest(List.of(21L))))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("跨组织移动");
+
+        verify(kbMapper, never()).assignUnowned(any(), any());
+        verify(kbMapper, never()).moveToOrg(any(), any(), any());
+        verify(kbMapper, never()).unassignFromOrg(any(), any());
+        verify(kbMapper, never()).updateById(any(KbKnowledgeBase.class));
+        verify(audit, never()).record(any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void putKbs_组织管理员认领无归属库须为库管理员() {
+        AuthContext.set(ORG_A_ADMIN);
+        stubOrgAdminMembership(9L, ORG_A_ADMIN.id());
+        when(orgMapper.selectById(9L)).thenReturn(org(9L, "售后部"));
+        KbKnowledgeBase unowned = new KbKnowledgeBase();
+        unowned.setId(22L);
+        unowned.setName("孤儿库");
+        when(kbMapper.selectById(22L)).thenReturn(unowned);
+        when(kbMapper.selectList(any())).thenReturn(List.of());
+        org.mockito.Mockito.doThrow(new BusinessException(ErrorCode.FORBIDDEN))
+                .when(permissionService).requireKbAdmin(22L);
+
+        assertThatThrownBy(() -> service.putKbs(9L, new OrgService.PutKbsRequest(List.of(22L))))
+                .isInstanceOf(BusinessException.class);
+        verify(kbMapper, never()).assignUnowned(any(), any());
+        verify(audit, never()).record(any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void putKbs_系统管理员可跨组织移动_CAS携带来源归属() {
+        // setUp 默认 ROOT（系统 ADMIN），无需组织管理员 membership
+        when(orgMapper.selectById(9L)).thenReturn(org(9L, "售后部"));
+        when(kbMapper.moveToOrg(21L, 9L, 8L)).thenReturn(1);
+        KbKnowledgeBase foreign = new KbKnowledgeBase();
+        foreign.setId(21L);
+        foreign.setName("研发内部库");
+        foreign.setOrgId(8L);
+        when(kbMapper.selectById(21L)).thenReturn(foreign);
+        when(kbMapper.selectList(any())).thenReturn(List.of());
+
+        service.putKbs(9L, new OrgService.PutKbsRequest(List.of(21L)));
+
+        verify(kbMapper).moveToOrg(21L, 9L, 8L);
+        verify(permissionService, never()).requireKbAdmin(any());
+        ArgumentCaptor<String> action = ArgumentCaptor.forClass(String.class);
+        verify(audit).record(any(), any(), action.capture(), any(), any(), any(), any());
+        assertThat(action.getValue()).isEqualTo("ORG_CHANGE");
+    }
+
+    @Test
+    void putKbs_CAS竞争零行拒绝且不记审计() {
+        AuthContext.set(ORG_A_ADMIN);
+        stubOrgAdminMembership(9L, ORG_A_ADMIN.id());
+        when(orgMapper.selectById(9L)).thenReturn(org(9L, "售后部"));
+        KbKnowledgeBase unowned = new KbKnowledgeBase();
+        unowned.setId(22L);
+        unowned.setName("孤儿库");
+        when(kbMapper.selectById(22L)).thenReturn(unowned);
+        KbKnowledgeBase mine = new KbKnowledgeBase();
+        mine.setId(11L);
+        mine.setName("售后手册库");
+        mine.setOrgId(9L);
+        when(kbMapper.selectList(any())).thenReturn(List.of(mine));
+        // 认领 CAS 被并发抢占
+        when(kbMapper.assignUnowned(22L, 9L)).thenReturn(0);
+
+        assertThatThrownBy(() -> service.putKbs(9L, new OrgService.PutKbsRequest(List.of(22L))))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("归属已变化");
+        verify(audit, never()).record(any(), any(), any(), any(), any(), any(), any());
+
+        // UNASSIGN CAS 被并发抢占（11 在现有集、不在目标集）
+        when(kbMapper.assignUnowned(any(), any())).thenReturn(1);
+        when(kbMapper.unassignFromOrg(11L, 9L)).thenReturn(0);
+        assertThatThrownBy(() -> service.putKbs(9L, new OrgService.PutKbsRequest(List.of(22L))))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("归属已变化");
+        verify(audit, never()).record(any(), any(), any(), any(), any(), any(), any());
     }
 
     // ===== me 组装 =====

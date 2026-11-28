@@ -34,11 +34,14 @@ public class IntentRouteService {
 
     private final ObjectMapper objectMapper;
 
+    private final IntentRouter intentRouter;
+
     public IntentRouteService(IntentRouteMapper routeMapper, KbKnowledgeBaseMapper kbMapper,
-                              ObjectMapper objectMapper) {
+                              ObjectMapper objectMapper, IntentRouter intentRouter) {
         this.routeMapper = routeMapper;
         this.kbMapper = kbMapper;
         this.objectMapper = objectMapper;
+        this.intentRouter = intentRouter;
     }
 
     // ===== 视图/请求 =====
@@ -72,9 +75,17 @@ public class IntentRouteService {
                 .stream().map(RouteView::of).toList();
     }
 
-    /** 试测端点门禁入口（controller 的 test 直调 router 须经此处校验——矩阵测试抓获的绕行缺陷修复点）。 */
-    public void requireManagePermission() {
+    /**
+     * 试测面板干跑：门禁与执行收敛在同一 service 入口（此前 controller 先调门禁再直调
+     * router，绕行缺陷由矩阵测试抓获——恢复「单入口不可绕过」的结构约束）。
+     */
+    public RouteTestResult test(Map<String, String> request) {
         requireSystemAdmin();
+        String query = request == null ? "" : request.getOrDefault("query", "");
+        log.info("intent route test: query={}", query);
+        IntentRouter.RouteDecision decision = intentRouter.test(query);
+        return new RouteTestResult(decision.matched(), decision.routeId(),
+                decision.routeName(), decision.score(), decision.routedKbIds());
     }
 
     public RouteView create(UpsertRequest request) {
@@ -116,26 +127,6 @@ public class IntentRouteService {
     }
 
     // ===== 内部 =====
-
-    private List<Long> intersect(IntentRoute rule, List<IntentRoute> all) {
-        // 试测场景 accessible = 全部启用规则目标并集的判定域；此处返回规则目标（去重）
-        return parseLongsSafe(rule.getTargetKbIds()).stream().distinct().toList();
-    }
-
-    private RouteTestResult toTestResult(String matched, IntentRoute rule, Integer score, List<Long> targetKbIds) {
-        return new RouteTestResult(matched, rule.getId(), rule.getName(), score, targetKbIds);
-    }
-
-    private int keywordHits(String normalizedQuery, List<String> keywords) {
-        int hits = 0;
-        for (String keyword : keywords) {
-            if (keyword != null && !keyword.isBlank()
-                    && normalizedQuery.contains(keyword.trim().toLowerCase())) {
-                hits += 1;
-            }
-        }
-        return hits;
-    }
 
     private void validate(UpsertRequest request) {
         String name = request.name() == null ? "" : request.name().trim();

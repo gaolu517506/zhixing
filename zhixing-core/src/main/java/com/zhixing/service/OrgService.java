@@ -54,15 +54,19 @@ public class OrgService {
 
     private final ObjectMapper objectMapper;
 
+    private final PermissionService permissionService;
+
     public OrgService(OrganizationMapper orgMapper, OrgMemberMapper orgMemberMapper,
                       KbKnowledgeBaseMapper kbMapper, AuthUserMapper authUserMapper,
-                      AuditRecorder audit, ObjectMapper objectMapper) {
+                      AuditRecorder audit, ObjectMapper objectMapper,
+                      PermissionService permissionService) {
         this.orgMapper = orgMapper;
         this.orgMemberMapper = orgMemberMapper;
         this.kbMapper = kbMapper;
         this.authUserMapper = authUserMapper;
         this.audit = audit;
         this.objectMapper = objectMapper;
+        this.permissionService = permissionService;
     }
 
     // ===== 视图/请求 =====
@@ -238,16 +242,29 @@ public class OrgService {
                 .toList();
     }
 
-    /** PUT 全量替换库归属（差量 ASSIGN/UNASSIGN，一条 ORG_CHANGE 汇总）。 */
+    /**
+     * PUT 全量替换库归属（差量 ASSIGN/UNASSIGN，一条 ORG_CHANGE 汇总）。
+     *
+     * <p>归属不变式（ADR 演进）：跨组织移动仅系统 ADMIN；组织管理员可认领无归属库，
+     * 但必须同时是该库的管理者（库角色由 PermissionService 收口）；解除归属仅作用于
+     * 当前组织名下的库。全部更新走 CAS（来源归属条件），检查-更新窗口内的并发移动
+     * 会得到 0 行并以业务错误拒绝，不会被静默覆盖。
+     */
     @Transactional
     public void putKbs(long orgId, PutKbsRequest request) {
         CurrentUser caller = requireSystemAdminOrOrgAdmin(orgId);
         requireOrg(orgId);
         List<Long> targetIds = request.kbIds() == null ? List.of() : request.kbIds();
+        Map<Long, KbKnowledgeBase> kbById = new LinkedHashMap<>();
         for (Long kbId : targetIds) {
-            if (kbId == null || kbMapper.selectById(kbId) == null) {
+            if (kbId == null) {
+                throw new BusinessException(ErrorCode.NOT_FOUND, "知识库不存在：null");
+            }
+            KbKnowledgeBase kb = kbMapper.selectById(kbId);
+            if (kb == null) {
                 throw new BusinessException(ErrorCode.NOT_FOUND, "知识库不存在：" + kbId);
             }
+            kbById.put(kbId, kb);
         }
 
         Map<Long, String> existing = new HashMap<>();
@@ -255,22 +272,34 @@ public class OrgService {
                 .forEach(kb -> existing.put(kb.getId(), kb.getName()));
 
         List<Map<String, Object>> changes = new ArrayList<>();
-        for (Long kbId : targetIds) {
-            if (!existing.containsKey(kbId)) {
-                KbKnowledgeBase patch = new KbKnowledgeBase();
-                patch.setId(kbId);
-                patch.setOrgId(orgId);
-                kbMapper.updateById(patch);
-                changes.add(kbChange("ASSIGN", kbId, existing.get(kbId)));
+        for (Map.Entry<Long, KbKnowledgeBase> entry : kbById.entrySet()) {
+            Long kbId = entry.getKey();
+            if (existing.containsKey(kbId)) {
+                continue;
             }
+            KbKnowledgeBase kb = entry.getValue();
+            if (kb.getOrgId() == null) {
+                if (!caller.isAdmin()) {
+                    // 认领无归属库：组织管理员须具备该库的管理者角色（防任意认领）
+                    permissionService.requireKbAdmin(kbId);
+                }
+                if (kbMapper.assignUnowned(kbId, orgId) == 0) {
+                    throw new BusinessException(ErrorCode.CLIENT_ERROR, "知识库归属已变化，请刷新后重试");
+                }
+            } else if (!caller.isAdmin()) {
+                // 跨组织移动提权路径：组织管理员不得改挂他组织库（含 PRIVATE 接管）
+                throw new BusinessException(ErrorCode.FORBIDDEN, "跨组织移动知识库仅系统管理员可执行");
+            } else if (kbMapper.moveToOrg(kbId, orgId, kb.getOrgId()) == 0) {
+                throw new BusinessException(ErrorCode.CLIENT_ERROR, "知识库归属已变化，请刷新后重试");
+            }
+            changes.add(kbChange("ASSIGN", kbId, existing.get(kbId), kb.getOrgId()));
         }
         for (Map.Entry<Long, String> entry : existing.entrySet()) {
-            if (!targetIds.contains(entry.getKey())) {
-                KbKnowledgeBase patch = new KbKnowledgeBase();
-                patch.setId(entry.getKey());
-                patch.setOrgId(null);
-                kbMapper.updateById(patch);
-                changes.add(kbChange("UNASSIGN", entry.getKey(), entry.getValue()));
+            if (!kbById.containsKey(entry.getKey())) {
+                if (kbMapper.unassignFromOrg(entry.getKey(), orgId) == 0) {
+                    throw new BusinessException(ErrorCode.CLIENT_ERROR, "知识库归属已变化，请刷新后重试");
+                }
+                changes.add(kbChange("UNASSIGN", entry.getKey(), entry.getValue(), null));
             }
         }
 
@@ -360,11 +389,14 @@ public class OrgService {
         return change;
     }
 
-    private Map<String, Object> kbChange(String op, Long kbId, String kbName) {
+    private Map<String, Object> kbChange(String op, Long kbId, String kbName, Long fromOrgId) {
         Map<String, Object> change = new LinkedHashMap<>();
         change.put("op", op);
         change.put("kbId", kbId);
         change.put("kbName", kbName);
+        if (fromOrgId != null) {
+            change.put("fromOrgId", fromOrgId);
+        }
         return change;
     }
 

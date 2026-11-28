@@ -2,7 +2,6 @@ package com.zhixing.controller;
 
 import com.zhixing.common.Result;
 import com.zhixing.service.IntentRouteService;
-import com.zhixing.service.IntentRouter;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -28,11 +27,8 @@ public class IntentRouteController {
 
     private final IntentRouteService routeService;
 
-    private final IntentRouter intentRouter;
-
-    public IntentRouteController(IntentRouteService routeService, IntentRouter intentRouter) {
+    public IntentRouteController(IntentRouteService routeService) {
         this.routeService = routeService;
-        this.intentRouter = intentRouter;
     }
 
     @GetMapping
@@ -60,19 +56,9 @@ public class IntentRouteController {
         return Result.ok(null);
     }
 
-    /** 试测面板（PRD 用户故事 43）：干跑返回命中意图/得分/目标库，不产生真实检索。 */
+    /** 试测面板（PRD 用户故事 43）：门禁与执行收敛在 service 单入口，干跑不产生真实检索。 */
     @PostMapping("/test")
-    public Result<RouteTestResponse> test(@RequestBody Map<String, String> request) {
-        routeService.requireManagePermission(); // 门禁（矩阵测试抓获 test 直调 router 的绕行缺陷，已修复）
-        String query = request.getOrDefault("query", "");
-        log.info("intent route test: query={}", query);
-        IntentRouter.RouteDecision decision = intentRouter.test(query);
-        return Result.ok(new RouteTestResponse(decision.matched(), decision.routeId(),
-                decision.routeName(), decision.score(), decision.routedKbIds()));
-    }
-
-    /** 试测响应（契约 RouteTestResult；routeId/routeName/score FALLBACK 时为 null）。 */
-    public record RouteTestResponse(String matched, Long routeId, String routeName,
-                                    Integer score, List<Long> routedKbIds) {
+    public Result<IntentRouteService.RouteTestResult> test(@RequestBody Map<String, String> request) {
+        return Result.ok(routeService.test(request));
     }
 }

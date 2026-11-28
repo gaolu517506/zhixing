@@ -10,10 +10,13 @@ import com.zhixing.common.auth.AuthContext;
 import com.zhixing.common.auth.CurrentUser;
 import com.zhixing.dao.entity.AuditEvent;
 import com.zhixing.dao.entity.AuthUser;
+import com.zhixing.dao.mapper.ApiTokenMapper;
 import com.zhixing.dao.mapper.AuditEventMapper;
+import com.zhixing.dao.mapper.AuthSessionMapper;
 import com.zhixing.dao.mapper.AuthUserMapper;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.LinkedHashMap;
@@ -42,15 +45,22 @@ public class AdminUserService {
 
     private final AuthUserMapper userMapper;
 
+    private final AuthSessionMapper sessionMapper;
+
+    private final ApiTokenMapper tokenMapper;
+
     private final AuditEventMapper auditMapper;
 
     private final AuditRecorder audit;
 
     private final ObjectMapper objectMapper;
 
-    public AdminUserService(AuthUserMapper userMapper, AuditEventMapper auditMapper,
+    public AdminUserService(AuthUserMapper userMapper, AuthSessionMapper sessionMapper,
+                            ApiTokenMapper tokenMapper, AuditEventMapper auditMapper,
                             AuditRecorder audit, ObjectMapper objectMapper) {
         this.userMapper = userMapper;
+        this.sessionMapper = sessionMapper;
+        this.tokenMapper = tokenMapper;
         this.auditMapper = auditMapper;
         this.audit = audit;
         this.objectMapper = objectMapper;
@@ -114,7 +124,14 @@ public class AdminUserService {
         return UserView.of(user, null);
     }
 
-    /** action：DISABLE / ENABLE / RESET_PASSWORD（action 与字段校验在 service 收口）。 */
+    /**
+     * action：DISABLE / ENABLE / RESET_PASSWORD（action 与字段校验在 service 收口）。
+     *
+     * <p>凭据撤销不变式：重置密码与禁用账号必须在同一事务内撤销该用户全部 web session
+     * 与 ACTIVE API token；启用仅恢复账号资格，不复活历史凭据——泄漏处置完成后旧凭据
+     * 必须保持失效（ADR 用户归属同源的凭据生命周期裁决）。
+     */
+    @Transactional
     public UserView patch(long userId, PatchUserRequest request) {
         CurrentUser caller = requireSystemAdmin();
         AuthUser user = userMapper.selectById(userId);
@@ -134,6 +151,7 @@ public class AdminUserService {
                 }
                 patch.setStatus(STATUS_DISABLED);
                 userMapper.updateById(patch);
+                revokeCredentials(userId);
                 String detailJson = targetDetailJson(user.getUsername());
                 audit.record(caller.id(), caller.username(), AuditAction.USER_DISABLE.name(),
                         "USER", String.valueOf(userId), AuditResult.OK, detailJson);
@@ -157,6 +175,7 @@ public class AdminUserService {
                 }
                 patch.setPasswordHash(BCrypt.hashpw(newPassword));
                 userMapper.updateById(patch);
+                revokeCredentials(userId);
                 String detailJson = targetDetailJson(user.getUsername());
                 audit.record(caller.id(), caller.username(), AuditAction.RESET_PASSWORD.name(),
                         "USER", String.valueOf(userId), AuditResult.OK, detailJson);
@@ -167,6 +186,14 @@ public class AdminUserService {
         }
         return UserView.of(userMapper.selectById(userId),
                 lastLoginByUserId(List.of(userId)).get(userId));
+    }
+
+    /** 凭据撤销单点：全部 web session 删除 + 全部 ACTIVE API token 吊销（调用方负责事务边界）。 */
+    private void revokeCredentials(long userId) {
+        sessionMapper.delete(new LambdaQueryWrapper<com.zhixing.dao.entity.AuthSession>()
+                .eq(com.zhixing.dao.entity.AuthSession::getUserId, userId));
+        tokenMapper.revokeAllForOwner(userId);
+        log.info("已撤销用户 {} 的全部会话与 API token", userId);
     }
 
     /** 最近一次成功登录时间（LOGIN + result=OK）；无审计行（从未登录）→ map 中缺席即 null。 */

@@ -18,4 +18,8 @@ public interface ApiTokenMapper extends BaseMapper<ApiToken> {
             + "used_date = #{today}, last_used_at = now() "
             + "WHERE id = #{id} AND status = 'ACTIVE' AND (used_date < #{today} OR used_today < daily_quota)")
     int consumeQuota(@Param("id") long id, @Param("today") LocalDate today);
+
+    /** 凭据撤销：吊销属主全部 ACTIVE token；重复执行幂等（0 行也正常）。 */
+    @Update("UPDATE api_token SET status = 'REVOKED' WHERE owner_user_id = #{userId} AND status = 'ACTIVE'")
+    int revokeAllForOwner(@Param("userId") Long userId);
 }

@@ -63,6 +63,9 @@ class OrgIntegrationTest {
     private OrgMemberMapper orgMemberMapper;
 
     @Autowired
+    private com.zhixing.dao.mapper.KbMemberMapper kbMemberMapper;
+
+    @Autowired
     private com.zhixing.dao.mapper.OrganizationMapper orgMapper;
 
     @Autowired
@@ -113,6 +116,8 @@ class OrgIntegrationTest {
         seeded.clear();
         // 删库行即解除归属；成员行与组织行随后清（删除保护测试留下的非空组织也能清干净）
         for (Long kbId : kbIds) {
+            kbMemberMapper.delete(new LambdaQueryWrapper<com.zhixing.dao.entity.KbMember>()
+                    .eq(com.zhixing.dao.entity.KbMember::getKbId, kbId));
             kbMapper.deleteById(kbId);
         }
         kbIds.clear();
@@ -226,5 +231,63 @@ class OrgIntegrationTest {
                 AuthContext.clear();
             }
         }).isInstanceOf(Exception.class);
+    }
+
+    @Test
+    void 归属不变式_组织管理员不可改挂他组织库_认领无归属库须库管理员() throws Exception {
+        long orgA = seedOrg("归属不变式-A部-" + System.nanoTime());
+        long orgB = seedOrg("归属不变式-B部-" + System.nanoTime());
+        long kbB = seedKb("研发内部库", "PRIVATE", orgB);
+        long unownedKb = seedKb("无归属库", "PRIVATE", null);
+        TestAuth.SeededUser orgAdminA = seedUser("kb-own-admin-" + System.nanoTime(), "USER");
+
+        // orgAdminA 加入组织 A 为 ADMIN
+        AuthContext.set(new CurrentUser(0L, "it-admin", "ADMIN", AuthChannel.WEB));
+        orgService.putMembers(orgA, new OrgService.PutMembersRequest(List.of(
+                new OrgService.MemberUpsert(orgAdminA.id(), "ADMIN"))));
+        AuthContext.clear();
+
+        String bearer = TestAuth.bearer(orgAdminA);
+
+        // ① 组织 A 管理员改挂组织 B 的库 → 403，数据库 org_id 不变
+        mockMvc.perform(put("/api/admin/orgs/" + orgA + "/kbs")
+                        .header("Authorization", bearer)
+                        .contentType("application/json")
+                        .content("{\"kbIds\": [" + kbB + "]}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("A0006"));
+        assertThat(kbMapper.selectById(kbB).getOrgId()).isEqualTo(orgB);
+
+        // ② 认领无归属库但不是该库管理员 → 403，org_id 仍为 NULL
+        mockMvc.perform(put("/api/admin/orgs/" + orgA + "/kbs")
+                        .header("Authorization", bearer)
+                        .contentType("application/json")
+                        .content("{\"kbIds\": [" + unownedKb + "]}"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("A0006"));
+        assertThat(kbMapper.selectById(unownedKb).getOrgId()).isNull();
+
+        // ③ 授予库管理员角色后认领成功，org_id 变为 orgA
+        com.zhixing.dao.entity.KbMember kbAdmin = new com.zhixing.dao.entity.KbMember();
+        kbAdmin.setKbId(unownedKb);
+        kbAdmin.setUserId(orgAdminA.id());
+        kbAdmin.setRole("ADMIN");
+        kbAdmin.setCreatedAt(LocalDateTime.now());
+        kbMemberMapper.insert(kbAdmin);
+        mockMvc.perform(put("/api/admin/orgs/" + orgA + "/kbs")
+                        .header("Authorization", bearer)
+                        .contentType("application/json")
+                        .content("{\"kbIds\": [" + unownedKb + "]}"))
+                .andExpect(status().isOk());
+        assertThat(kbMapper.selectById(unownedKb).getOrgId()).isEqualTo(orgA);
+
+        // ④ 跨组织移动仍仅系统 ADMIN：系统管理员可将 B 库移入 A（审计 fromOrgId）
+        TestAuth.SeededUser sysAdmin = seedUser("kb-own-sys-" + System.nanoTime(), "ADMIN");
+        mockMvc.perform(put("/api/admin/orgs/" + orgA + "/kbs")
+                        .header("Authorization", TestAuth.bearer(sysAdmin))
+                        .contentType("application/json")
+                        .content("{\"kbIds\": [" + kbB + "]}"))
+                .andExpect(status().isOk());
+        assertThat(kbMapper.selectById(kbB).getOrgId()).isEqualTo(orgA);
     }
 }

@@ -7,7 +7,9 @@ import com.zhixing.common.auth.AuthContext;
 import com.zhixing.common.auth.CurrentUser;
 import com.zhixing.dao.entity.AuditEvent;
 import com.zhixing.dao.entity.AuthUser;
+import com.zhixing.dao.mapper.ApiTokenMapper;
 import com.zhixing.dao.mapper.AuditEventMapper;
+import com.zhixing.dao.mapper.AuthSessionMapper;
 import com.zhixing.dao.mapper.AuthUserMapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -32,6 +34,10 @@ class AdminUserServiceTest {
 
     private AuthUserMapper userMapper;
 
+    private AuthSessionMapper sessionMapper;
+
+    private ApiTokenMapper tokenMapper;
+
     private AuditEventMapper auditMapper;
 
     private AuditRecorder audit;
@@ -50,9 +56,12 @@ class AdminUserServiceTest {
                         new com.baomidou.mybatisplus.core.MybatisConfiguration(), ""),
                 AuditEvent.class);
         userMapper = mock(AuthUserMapper.class);
+        sessionMapper = mock(AuthSessionMapper.class);
+        tokenMapper = mock(ApiTokenMapper.class);
         auditMapper = mock(AuditEventMapper.class);
         audit = mock(AuditRecorder.class);
-        service = new AdminUserService(userMapper, auditMapper, audit, new ObjectMapper());
+        service = new AdminUserService(userMapper, sessionMapper, tokenMapper, auditMapper, audit,
+                new ObjectMapper());
     }
 
     @AfterEach
@@ -107,6 +116,30 @@ class AdminUserServiceTest {
         ArgumentCaptor<String> action = ArgumentCaptor.forClass(String.class);
         verify(audit).record(any(), any(), action.capture(), any(), any(), any(), any());
         assertThat(action.getValue()).isEqualTo("USER_ENABLE");
+    }
+
+    @Test
+    void 禁用与重置密码撤销全部会话与token_启用不复活() {
+        AuthContext.set(ADMIN);
+        when(userMapper.selectById(9L)).thenReturn(user(9L, "bob", "ACTIVE"));
+
+        // DISABLE：同事务撤销 session + token
+        service.patch(9L, new AdminUserService.PatchUserRequest("DISABLE", null));
+        verify(sessionMapper).delete(any());
+        verify(tokenMapper).revokeAllForOwner(9L);
+
+        // ENABLE：仅恢复账号资格，不触碰凭据（旧 session 已删、旧 token 已 REVOKED 不复活）
+        org.mockito.Mockito.clearInvocations(sessionMapper, tokenMapper);
+        when(userMapper.selectById(9L)).thenReturn(user(9L, "bob", "DISABLED"));
+        service.patch(9L, new AdminUserService.PatchUserRequest("ENABLE", null));
+        verify(sessionMapper, never()).delete(any());
+        verify(tokenMapper, never()).revokeAllForOwner(any());
+
+        // RESET_PASSWORD：再次撤销（clearInvocations 后重新计数）
+        when(userMapper.selectById(9L)).thenReturn(user(9L, "bob", "ACTIVE"));
+        service.patch(9L, new AdminUserService.PatchUserRequest("RESET_PASSWORD", "new-pass-99"));
+        verify(sessionMapper, org.mockito.Mockito.times(1)).delete(any());
+        verify(tokenMapper, org.mockito.Mockito.times(1)).revokeAllForOwner(9L);
     }
 
     @Test
