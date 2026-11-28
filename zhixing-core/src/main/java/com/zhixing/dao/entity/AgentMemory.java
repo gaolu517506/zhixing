@@ -26,6 +26,9 @@ public class AgentMemory {
     /** SUPERSEDED 指向替代它的新记忆 id。 */
     private Long supersededBy;
 
+    /** 归属用户；ACTIVE 必须有值，无法确认属主的历史记录为 QUARANTINED。 */
+    private Long userId;
+
     /** 产出该记忆的会话（溯源）。 */
     private Long sourceSessionId;
 

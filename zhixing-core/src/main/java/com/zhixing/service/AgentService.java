@@ -16,12 +16,14 @@ import com.zhixing.core.agent.ReActEngine;
 import com.zhixing.core.agent.Tool;
 import com.zhixing.core.agent.ToolExecutor;
 import com.zhixing.core.agent.ToolRegistry;
+import com.zhixing.core.ownership.OwnedRun;
+import com.zhixing.core.ownership.OwnedSession;
+import com.zhixing.core.ownership.UserContextQueries;
+import com.zhixing.core.ownership.UserTurnContexts;
 import com.zhixing.dao.entity.AgentRun;
 import com.zhixing.dao.entity.QaMessage;
-import com.zhixing.dao.entity.QaSession;
 import com.zhixing.dao.mapper.AgentRunMapper;
 import com.zhixing.dao.mapper.QaMessageMapper;
-import com.zhixing.dao.mapper.QaSessionMapper;
 import com.zhixing.infra.llm.dto.ToolCall;
 import com.zhixing.infra.sse.SseEmitterSink;
 import com.zhixing.infra.sse.SseEventSink;
@@ -66,8 +68,6 @@ public class AgentService {
 
     private final AgentRunMapper runMapper;
 
-    private final QaSessionMapper sessionMapper;
-
     private final QaMessageMapper messageMapper;
 
     private final AgentProperties props;
@@ -86,22 +86,27 @@ public class AgentService {
     /** 审计（02 §B3）：确认批准/拒绝事件。 */
     private final AuditRecorder audit;
 
+    private final UserTurnContexts turnContexts;
+
+    private final UserContextQueries contextQueries;
+
     /** 活动运行的取消注册表（runId → cancellation）；进程重启后残留行由 cancel 接口兜底标记。 */
     private final Map<Long, AgentCancellation> active = new ConcurrentHashMap<>();
 
     public AgentService(ReActEngine engine, ConfirmManager confirmManager, ToolRegistry toolRegistry,
                         ToolExecutor toolExecutor, AgentRunMapper runMapper,
-                        QaSessionMapper sessionMapper, QaMessageMapper messageMapper,
+                        UserTurnContexts turnContexts, QaMessageMapper messageMapper,
                         AgentProperties props, @Qualifier("agent-pool") Executor agentPool,
                         com.zhixing.core.memory.LongTermMemoryService longTermMemory,
                         com.zhixing.infra.trace.TraceRecorder trace,
-                        PermissionService permissionService, AuditRecorder audit) {
+                        PermissionService permissionService, AuditRecorder audit,
+                        UserContextQueries contextQueries) {
         this.engine = engine;
         this.confirmManager = confirmManager;
         this.toolRegistry = toolRegistry;
         this.toolExecutor = toolExecutor;
         this.runMapper = runMapper;
-        this.sessionMapper = sessionMapper;
+        this.turnContexts = turnContexts;
         this.messageMapper = messageMapper;
         this.props = props;
         this.agentPool = agentPool;
@@ -109,6 +114,7 @@ public class AgentService {
         this.trace = trace;
         this.permissionService = permissionService;
         this.audit = audit;
+        this.contextQueries = contextQueries;
     }
 
     // ===== 入口一：发起新运行 =====
@@ -120,24 +126,14 @@ public class AgentService {
             permissionService.requireAccess(req.getKbId());
         }
         CurrentUser user = AuthContext.current();
-        long sessionId = ensureSession(req.getSessionId(), req.getInput(), user.id());
-        long userMsgId = saveUserMessage(sessionId, req.getInput());
-
-        long runId = IdUtil.getSnowflakeNextId();
-        AgentRun agentRun = new AgentRun();
-        agentRun.setId(runId);
-        agentRun.setSessionId(sessionId);
-        agentRun.setKbId(req.getKbId());
-        // 操作者维度回填（V4 §④）：v2.0 起新 run 必填
-        agentRun.setUserId(user.id());
-        agentRun.setInput(req.getInput());
-        agentRun.setStatus("RUNNING");
-        agentRun.setIterations(0);
-        agentRun.setCreatedAt(LocalDateTime.now());
-        agentRun.setUpdatedAt(LocalDateTime.now());
-        runMapper.insert(agentRun);
+        OwnedSession session = req.getSessionId() == null
+                ? turnContexts.createSession(req.getInput().substring(0, Math.min(20, req.getInput().length())))
+                : turnContexts.requireForAppend(req.getSessionId());
+        long userMsgId = saveUserMessage(session.id(), req.getInput());
+        OwnedRun agentRun = turnContexts.createRun(session, req.getKbId(), req.getInput());
+        long runId = agentRun.id();
         // trace run 与 agent_run 同 id 建立（节点埋点以 agent runId 为键，缺行即孤儿——v1.1 修复）
-        trace.startRun("AGENT", sessionId, runId);
+        trace.startRun("AGENT", session.id(), runId);
         // 一个 run 一个 TraceContext（v1.1 修复④）：贯穿首跑 / confirm 挂起 / 续跑全部段，
         // 节点 seq 全 run 严格递增（计数器从库内已落 max(seq) 续起，重启后 confirm 依然正确）
         TraceContext traceCtx = trace.openContext(runId);
@@ -146,7 +142,7 @@ public class AgentService {
         // 长期记忆注入（R-T4 §2.3，DL-17 ②）：system 后追加独立 user 提示块（评审 P7：
         // 曾拼进 system 尾部，供应商对角色的区分失效；与 QA 侧 buildMultiTurnMessages 同序同源）
         messages.add(com.zhixing.infra.llm.dto.ChatMessage.system(SYSTEM_PROMPT));
-        String memoryBlock = longTermMemory.injectionBlock();
+        String memoryBlock = longTermMemory.injectionBlock(session);
         if (memoryBlock != null) {
             messages.add(com.zhixing.infra.llm.dto.ChatMessage.user(memoryBlock));
         }
@@ -155,7 +151,7 @@ public class AgentService {
         // user/assistant 文本；工具明细留在 agent_run_step/trace，不进上下文。当前输入在发起新
         // run 前已入库，排除之避免重复。
         List<QaMessage> history = new java.util.ArrayList<>(messageMapper.selectList(new LambdaQueryWrapper<QaMessage>()
-                .eq(QaMessage::getSessionId, sessionId)
+                .eq(QaMessage::getSessionId, session.id())
                 .ne(QaMessage::getId, userMsgId)
                 .orderByDesc(QaMessage::getId)
                 .last("LIMIT 16")));
@@ -168,29 +164,29 @@ public class AgentService {
             }
         }
         messages.add(com.zhixing.infra.llm.dto.ChatMessage.user(req.getInput()));
-        return launch(runId, sessionId, req.getKbId(), messages, 0, userMsgId, "start", req.getInput(), traceCtx, user);
+        return launch(agentRun, messages, 0, userMsgId, "start", req.getInput(), traceCtx, user);
     }
 
     // ===== 入口二：确认挂起恢复 =====
 
     public SseEmitter confirm(long runId, boolean approved) {
-        AgentRun suspended = confirmManager.loadResumable(runId);
-        // SSE 同权（02 §B2）：续跑沿用发起 run 的库权限语义——挂起期间权限被收回时在此拦截
-        if (suspended.getKbId() != null) {
-            permissionService.requireAccess(suspended.getKbId());
+        // 先证明 Run 与所属会话都归当前用户，非属主不会读取快照、触达 CAS、工具、审计或 SSE。
+        OwnedRun suspended = turnContexts.requireForControl(runId);
+        if (suspended.kbId() != null) {
+            permissionService.requireAccess(suspended.kbId());
         }
-        // CAS 抢占先行（P0，全量评审报告 20261027）：写工具的单次执行保证——并发第二个 confirm
-        // 在此被拒。若沿旧顺序「先执行后转状态」，读检查与写转换之间的窗口内写工具会双执行。
-        // 代价：占用后执行若抛意外异常，run 已 RUNNING——故 approve 分支兜底转错误文案，续跑流不中断。
-        if (runMapper.resumeFromConfirm(runId) == 0) {
+        if (!"WAITING_CONFIRM".equals(suspended.status())) {
+            throw new BusinessException(ErrorCode.CLIENT_ERROR,
+                    "当前状态不允许确认操作：" + suspended.status());
+        }
+        // owner-scoped CAS：并发第二个 confirm 或挂起期间归属变化都只能得到 0 行。
+        if (runMapper.resumeFromConfirm(runId, suspended.ownerUserId()) == 0) {
             throw new BusinessException(ErrorCode.CLIENT_ERROR, "该确认已被处理，请勿重复提交");
         }
         List<com.zhixing.infra.llm.dto.ChatMessage> messages =
-                confirmManager.deserializeMessages(suspended.getMessagesSnapshot());
-        PendingToolCall pending = confirmManager.deserializePendingTool(suspended.getPendingTool());
-        int iterations = suspended.getIterations() == null ? 0 : suspended.getIterations();
-        // 一个 run 一个 TraceContext（v1.1 修复④）：pending 工具节点与续跑段全部节点共用
-        // 同一计数器，seq 从挂起前首段已落节点的 max(seq) 续起——不再各自从 1 重复
+                confirmManager.deserializeMessages(suspended.messagesSnapshot());
+        PendingToolCall pending = confirmManager.deserializePendingTool(suspended.pendingTool());
+        int iterations = suspended.iterations();
         TraceContext traceCtx = trace.openContext(runId);
 
         String resultContent;
@@ -201,59 +197,42 @@ public class AgentService {
             if (tool == null) {
                 resultContent = "工具已不可用：" + pending.name() + "。请向用户说明情况。";
             } else {
-                // approve：ToolExecutor 正常路径执行 pending；对象存在性由工具实现自校验
-                //（挂起期间对象可能被删，工具返回 fail 即错误结果回填，模型自纠，不终态）
                 ToolCall call = new ToolCall(pending.toolCallId(), pending.name(), pending.arguments());
                 try {
                     resultContent = toolExecutor.execute(tool, call, runId, traceCtx, iterations).content();
                 } catch (Exception e) {
-                    // 恢复名额已被 CAS 占用：异常也必须回填结果让续跑流完整（fail 文案哲学同上）
                     resultContent = "工具执行异常：" + e.getMessage() + "。请向用户说明情况。";
                 }
             }
         }
-        // 结果（或拒绝文案）按 toolCallId 配对补写（状态与 pending 清理已在 CAS 步完成）
         messages.add(com.zhixing.infra.llm.dto.ChatMessage.toolResult(pending.toolCallId(), resultContent));
 
-        // 审计（02 §B3）：确认生效（CAS 已占用）即记事件——actor 经 currentOrNull 取
-        // （审计为可选身份场景，契约允许 null；单元测试在无请求上下文下仍可验证事件本身）
         CurrentUser actor = AuthContext.currentOrNull();
         audit.record(actor == null ? null : actor.id(), actor == null ? null : actor.username(),
                 (approved ? AuditAction.AGENT_CONFIRM_APPROVE : AuditAction.AGENT_CONFIRM_REJECT).name(),
                 "AGENT_RUN", String.valueOf(runId), AuditResult.OK,
                 toolJson(pending.name()));
 
-        return launch(runId, suspended.getSessionId(), suspended.getKbId(), messages,
-                iterations, null, "start", suspended.getInput(), traceCtx, actor);
+        return launch(suspended, messages, iterations, null, "start", suspended.input(), traceCtx, actor);
     }
 
     // ===== 入口三：取消 =====
 
     public void cancel(long runId) {
+        OwnedRun run = turnContexts.requireForControl(runId);
         AgentCancellation cancellation = active.get(runId);
         if (cancellation != null) {
             cancellation.cancel();
             return;
         }
-        // 活动表查不到：进程重启后的 RUNNING 残留行直接标记 CANCELLED
-        AgentRun run = runMapper.selectById(runId);
-        if (run == null) {
-            throw new BusinessException(ErrorCode.CLIENT_ERROR, "Agent run 不存在：" + runId);
+        if (!"RUNNING".equals(run.status())) {
+            throw new BusinessException(ErrorCode.CLIENT_ERROR, "当前状态不可取消：" + run.status());
         }
-        if (!"RUNNING".equals(run.getStatus())) {
-            throw new BusinessException(ErrorCode.CLIENT_ERROR, "当前状态不可取消：" + run.getStatus());
-        }
-        AgentRun patch = new AgentRun();
-        patch.setId(runId);
-        patch.setStatus("CANCELLED");
-        patch.setUpdatedAt(LocalDateTime.now());
-        runMapper.updateById(patch);
+        runMapper.cancelRunning(runId, run.ownerUserId());
     }
 
     public List<AgentRun> listRuns(Long sessionId) {
-        return runMapper.selectList(new LambdaQueryWrapper<AgentRun>()
-                .eq(sessionId != null, AgentRun::getSessionId, sessionId)
-                .orderByDesc(AgentRun::getId));
+        return contextQueries.runs(sessionId);
     }
 
     // ===== 公共：起流（run 与 confirm 共用）=====
@@ -272,10 +251,12 @@ public class AgentService {
      * 均记「本次 launch 段」耗时——新 run 即全程；confirm 续跑段只计续跑段耗时，不含挂起前
      * 首段与挂起等待时长（挂起点与恢复点分属两次 HTTP，跨段总耗时无单一时钟可依）。
      */
-    private SseEmitter launch(long runId, Long sessionId, Long kbId,
+    private SseEmitter launch(OwnedRun run,
                               List<com.zhixing.infra.llm.dto.ChatMessage> messages,
                               int startIteration, Long messageIdForStart, String startEvent,
                               String userInputForMemory, TraceContext traceCtx, CurrentUser user) {
+        long runId = run.id();
+        long sessionId = run.session().id();
         SseEmitter emitter = new SseEmitter(props.getEmitterTimeoutMs());
         SseEventSink sink = new SseEmitterSink(emitter);
         AgentCancellation cancellation = new AgentCancellation();
@@ -284,7 +265,7 @@ public class AgentService {
         emitter.onTimeout(cancellation::cancel);
         emitter.onError(t -> cancellation.cancel());
 
-        AgentRunContext ctx = new AgentRunContext(runId, sessionId, kbId, messages, startIteration, traceCtx);
+        AgentRunContext ctx = new AgentRunContext(runId, sessionId, run.kbId(), messages, startIteration, traceCtx);
         CompletableFuture.runAsync(() -> {
             try {
                 if (user != null) {
@@ -300,7 +281,7 @@ public class AgentService {
                             System.currentTimeMillis() - startMs, done == null ? null : done.getErrorMsg());
                     // 回合收尾后：长期记忆异步仲裁（R-T4 §2.2；取最后一条 assistant 作为本轮回答，
                     // 挂起/取消等无回答场景由 blank 守卫跳过；response 不等待，异常自吞）
-                    longTermMemory.arbitrateQuietlyAsync(sessionId, userInputForMemory,
+                    longTermMemory.arbitrateQuietlyAsync(run.session(), userInputForMemory,
                             lastAssistantContent(messages));
                 } catch (Exception e) {
                     // engine 内部已兜底所有 Exception；到这里只剩 Error 级意外，补一次终态
@@ -340,26 +321,7 @@ public class AgentService {
         return null;
     }
 
-    // ===== 会话与消息（与 QA 共享会话；QaService 私有方法不可复用，按同语义实现）=====
-
-    private long ensureSession(Long sessionId, String input, Long userId) {
-        if (sessionId != null) {
-            QaSession existing = sessionMapper.selectById(sessionId);
-            if (existing == null) {
-                throw new BusinessException(ErrorCode.SESSION_NOT_FOUND);
-            }
-            return existing.getId();
-        }
-        QaSession session = new QaSession();
-        session.setId(IdUtil.getSnowflakeNextId());
-        session.setTitle(input.length() > 20 ? input.substring(0, 20) : input);
-        // 操作者维度回填（V4 §④）：与 QA 会话同口径
-        session.setUserId(userId);
-        session.setCreatedAt(LocalDateTime.now());
-        session.setUpdatedAt(LocalDateTime.now());
-        sessionMapper.insert(session);
-        return session.getId();
-    }
+    // ===== 会话与消息（与 QA 共享会话；归属由 UserTurnContexts 保证）=====
 
     private long saveUserMessage(long sessionId, String input) {
         QaMessage message = new QaMessage();

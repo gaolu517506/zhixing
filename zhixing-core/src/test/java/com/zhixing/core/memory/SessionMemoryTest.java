@@ -1,6 +1,8 @@
 package com.zhixing.core.memory;
 
 import com.zhixing.config.MemoryProperties;
+import com.zhixing.core.ownership.OwnedSession;
+import com.zhixing.core.ownership.OwnedTestFixtures;
 import com.zhixing.dao.entity.QaMessage;
 import com.zhixing.dao.mapper.QaMessageMapper;
 import com.zhixing.dao.mapper.QaSessionMapper;
@@ -27,6 +29,8 @@ class SessionMemoryTest {
     private QaMessageMapper messageMapper;
 
     private SessionMemory memory;
+
+    private final OwnedSession owned = OwnedTestFixtures.session(1L, 42L);
 
     /** 升序全量消息（id 从 1 起），供构造降序桩与断言窗口外轮次复用。 */
     private final List<QaMessage> asc = new ArrayList<>();
@@ -64,10 +68,10 @@ class SessionMemoryTest {
 
     @Test
     void 空会话_摘要与窗口均为空() {
-        when(sessionMapper.selectById(1L)).thenReturn(null);
+        when(sessionMapper.selectOwnedById(1L, 42L)).thenReturn(null);
         when(messageMapper.selectList(any())).thenReturn(List.of());
 
-        MemoryView view = memory.load(1L);
+        MemoryView view = memory.load(owned);
 
         assertThat(view.summary()).isNull();
         assertThat(view.window()).isEmpty();
@@ -77,7 +81,7 @@ class SessionMemoryTest {
     void 恰好8轮_全部进窗口且角色交替() {
         stubTurns(8);
 
-        MemoryView view = memory.load(1L);
+        MemoryView view = memory.load(owned);
 
         assertThat(view.window()).hasSize(16);
         assertThat(view.window().get(0)).isEqualTo(new Turn("user", "问题1"));
@@ -92,7 +96,7 @@ class SessionMemoryTest {
     void 十轮_截取最近八轮() {
         stubTurns(10);
 
-        MemoryView view = memory.load(1L);
+        MemoryView view = memory.load(owned);
 
         assertThat(view.window()).hasSize(16);
         assertThat(view.window().get(0)).isEqualTo(new Turn("user", "问题3"));
@@ -106,7 +110,7 @@ class SessionMemoryTest {
         asc.add(msg(17L, "user", "进行中的问题"));
         stubDesc();
 
-        MemoryView view = memory.load(1L);
+        MemoryView view = memory.load(owned);
 
         assertThat(view.window()).hasSize(16);
         assertThat(view.window()).noneMatch(t -> t.content().equals("进行中的问题"));
@@ -118,10 +122,10 @@ class SessionMemoryTest {
         com.zhixing.dao.entity.QaSession session = new com.zhixing.dao.entity.QaSession();
         session.setId(1L);
         session.setSummaryText("旧摘要文本");
-        when(sessionMapper.selectById(1L)).thenReturn(session);
+        when(sessionMapper.selectOwnedById(1L, 42L)).thenReturn(session);
         stubTurns(1);
 
-        MemoryView view = memory.load(1L);
+        MemoryView view = memory.load(owned);
 
         assertThat(view.summary()).isEqualTo("旧摘要文本");
         assertThat(view.window()).hasSize(2);
@@ -131,7 +135,7 @@ class SessionMemoryTest {
     void completedTurns取assistant消息计数() {
         when(messageMapper.selectCount(any())).thenReturn(7L);
 
-        assertThat(memory.completedTurns(1L)).isEqualTo(7);
+        assertThat(memory.completedTurns(owned)).isEqualTo(7);
     }
 
     @Test
@@ -141,7 +145,7 @@ class SessionMemoryTest {
         when(messageMapper.selectList(any())).thenReturn(
                 new ArrayList<>(asc).subList(0, 4));
 
-        List<Turn> earlier = memory.turnsBeforeWindow(1L);
+        List<Turn> earlier = memory.turnsBeforeWindow(owned);
 
         assertThat(earlier).hasSize(4);
         assertThat(earlier).extracting(Turn::content)
@@ -152,6 +156,6 @@ class SessionMemoryTest {
     void 窗口未满时无窗口外轮次() {
         stubTurns(3);
 
-        assertThat(memory.turnsBeforeWindow(1L)).isEmpty();
+        assertThat(memory.turnsBeforeWindow(owned)).isEmpty();
     }
 }

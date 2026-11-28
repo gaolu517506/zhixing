@@ -88,6 +88,13 @@ class AdminEndpointsMatrixTest {
         expect403AsUser(get("/api/admin/audit"));
         // 全库列表（联调对齐线新增）
         expect403AsUser(get("/api/admin/kbs"));
+        // 独立运维只读查询
+        expect403AsUser(get("/api/admin/conversations"));
+        expect403AsUser(get("/api/admin/conversations/1/messages"));
+        expect403AsUser(get("/api/admin/agent-runs"));
+        expect403AsUser(get("/api/admin/agent-runs/1"));
+        expect403AsUser(get("/api/admin/trace/runs"));
+        expect403AsUser(get("/api/admin/trace/runs/1"));
     }
 
     @Test
@@ -96,6 +103,9 @@ class AdminEndpointsMatrixTest {
         mockMvc.perform(get("/api/admin/health")).andExpect(status().isUnauthorized());
         mockMvc.perform(get("/api/admin/kbs/9/members")).andExpect(status().isUnauthorized());
         mockMvc.perform(get("/api/admin/kbs")).andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/api/admin/conversations")).andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/api/admin/agent-runs")).andExpect(status().isUnauthorized());
+        mockMvc.perform(get("/api/admin/trace/runs")).andExpect(status().isUnauthorized());
     }
 
     @Test
@@ -114,6 +124,15 @@ class AdminEndpointsMatrixTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value("0"))
                 .andExpect(jsonPath("$.data").isArray());
+        mockMvc.perform(get("/api/admin/conversations").header("Authorization", bearer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value("0"));
+        mockMvc.perform(get("/api/admin/agent-runs").header("Authorization", bearer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value("0"));
+        mockMvc.perform(get("/api/admin/trace/runs").header("Authorization", bearer))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value("0"));
         // 不存在的库：系统管理员过门禁后落 K1001（业务码而非 403）
         mockMvc.perform(get("/api/admin/kbs/999999999/members").header("Authorization", bearer))
                 .andExpect(status().isOk())

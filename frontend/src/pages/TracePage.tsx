@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { getTraceRun, listTraceRuns } from "../lib/api";
+import { getTraceRun, listTraceRuns, type TraceScope } from "../lib/api";
 import { errorTextOf } from "../lib/errors";
 import { formatTime } from "../lib/format";
 import type { TraceRunDetail, TraceRunItem } from "../lib/types";
@@ -27,13 +27,13 @@ interface DetailState {
   error: string | null;
 }
 
-export default function TracePage() {
+export default function TracePage({ scope = "user" }: { scope?: TraceScope }) {
   const [runs, setRuns] = useState<TraceRunItem[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [selected, setSelected] = useState<DetailState | null>(null);
 
   const loadRuns = useCallback((quiet: boolean = false): void => {
-    listTraceRuns()
+    listTraceRuns(50, scope)
       .then((page) => {
         setRuns(page.items);
         setLoadError(null);
@@ -44,7 +44,7 @@ export default function TracePage() {
           setLoadError(err instanceof Error ? err.message : String(err));
         }
       });
-  }, []);
+  }, [scope]);
 
   useEffect(() => {
     loadRuns();
@@ -60,13 +60,13 @@ export default function TracePage() {
         return;
       }
       setSelected({ runId: run.id, detail: null, error: null });
-      getTraceRun(run.id)
+      getTraceRun(run.id, scope)
         .then((detail) => setSelected({ runId: run.id, detail, error: null }))
         .catch((err: unknown) =>
           setSelected({ runId: run.id, detail: null, error: errorTextOf(err) }),
         );
     },
-    [selected?.runId],
+    [selected?.runId, scope],
   );
 
   const nodes = selected?.detail?.nodes ?? [];
@@ -76,7 +76,7 @@ export default function TracePage() {
   return (
     <div className="mx-auto h-full max-w-4xl overflow-y-auto p-6">
       <div className="mb-3 flex items-center justify-between">
-        <h2 className="text-base font-semibold text-slate-800">链路追踪</h2>
+        <h2 className="text-base font-semibold text-slate-800">{scope === "operations" ? "运维链路追踪" : "链路追踪"}</h2>
         <button
           type="button"
           onClick={() => loadRuns(false)}

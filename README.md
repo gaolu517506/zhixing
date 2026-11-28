@@ -10,7 +10,7 @@
 - 🔍 **混合检索**：pgvector 向量召回 + pg_trgm 关键词召回，RRF 融合、Rerank 扩展位，精确匹配与语义理解两路兼得
 - 💬 **多轮流式问答**：SSE 增量输出，答案带引用溯源；问题重写消解指代（"它充电多少瓦？""那 K80 呢？"不迷路），近 N 轮记忆 + 滚动摘要；知识库无据时明确拒答，不编造
 - 🤖 **Agent 执行**：自研 ReAct 引擎（非框架，~400 行核心循环），复合任务自主多轮调用工具；写操作经人工确认后执行（挂起恢复，确认可发生在 SSE 结束任意久之后）；接入 MCP 生态工具（stdio，本地工具重名优先，server 不可用自动降级）
-- 🧠 **长期记忆**：回合级异步仲裁提炼用户偏好（新增 / 更新 / 撤回三态），跨会话自动注入——"记住我喜欢简短回答"说完即生效，下一次会话不用再说
+- 🧠 **长期记忆**：回合级异步仲裁提炼用户偏好（新增 / 更新 / 撤回三态），严格按用户隔离；默认关闭，归属迁移与双用户验证后显式开启
 - 🖥️ **Web 控制台**：聊天（含 Agent 思考过程折叠 / 工具调用时间线 / 确认弹窗）/ 知识库管理 / Trace 观测，开箱即用
 - 🔌 **多模型接入**：DeepSeek / 智谱 GLM 开箱即用；一套抽象兼容所有 OpenAI 协议供应商，新供应商接入只写一个 20 行子类；首包超时检测 + 跨供应商自动降级 + 三态熔断
 - 🛡️ **生产化内建**：统一响应协议与三段式错误码、链路追踪（Trace）落库可查、文档幂等、会话历史全量持久化
@@ -58,6 +58,7 @@ vim .env          # 填入真实 key
 # 2. 一键启动 PostgreSQL（pgvector/pg_trgm 自动扩展）+ 后端（自动建表）
 docker compose up -d
 # 首次构建需下载 Maven 依赖，请耐心等待；健康检查通过后服务在 9090 就绪
+# 数据卷：zhixing-pg-data（数据库）+ zhixing-app-data（/app/data 上传文件），容器重建不丢数据
 
 # 3. 启动前端
 cd frontend && npm install && npm run dev
@@ -73,7 +74,7 @@ cd frontend && npm install && npm run dev
 docker run -d --name zhixing-pg -e POSTGRES_PASSWORD=postgres -p 5432:5432 pgvector/pgvector:pg16
 docker exec -i zhixing-pg psql -U postgres -c "CREATE DATABASE zhixing;"
 
-# 2. 建表（V1→V2→V3 按版本顺序执行，自带 CREATE EXTENSION vector / pg_trgm）
+# 2. 建表（V1→V9 按版本顺序执行，自带 CREATE EXTENSION vector / pg_trgm）
 for f in zhixing-bootstrap/src/main/resources/db/V*.sql; do
   docker exec -i zhixing-pg psql -U postgres -d zhixing < "$f"
 done
@@ -96,7 +97,7 @@ curl http://localhost:9090/api/health
 ### 测试
 
 ```bash
-./mvnw test    # 单测 231 例（224 例离线 + 7 例联网冒烟默认门控跳过）：SSE 解析、错误分类、分块、RRF、ReAct 状态机、MCP 生命周期（需 node）、会话记忆等
+./mvnw test    # 需先启动 PostgreSQL 并执行 V1–V9；含单元测试与真库集成测试：SSE、RRF、ReAct、MCP、会话归属、长期记忆等
 
 # 冒烟测试（真实调用模型 API，产生少量费用），需先 source .env
 LLM_SMOKE=true ./mvnw test -Dtest='LlmSmokeTest,LlmZhipuPrimarySmokeTest'
@@ -147,7 +148,7 @@ EVAL_RUN=true ./mvnw test -Dtest=EvalRunner
 **MCP 接入与长期记忆**（`infra/mcp/` · `core/memory/`）
 
 - MCP 客户端（官方 Java SDK + stdio）：启动重试、指数退避重连、业务错误（isError）与传输错误语义分离不误触发重连；远程工具经 Adapter 适配为本地 Tool 契约，Agent 无感混用，重名本地优先；server 不可用优雅降级，Agent 照常工作
-- 长期记忆三动作仲裁（ADD / SUPERSEDE / RETRACT）在回合结束后异步执行，失败静默绝不阻塞主链路；QA 与 Agent 双链路自动注入【已知用户偏好】——记忆跨会话生效，用户只说一次
+- 长期记忆三动作仲裁（ADD / SUPERSEDE / RETRACT）在回合结束后异步执行，失败静默绝不阻塞主链路；QA 与 Agent 共享同一用户私有记忆池，ACTIVE 必须具有 user_id，无法确认属主的历史记忆永久 QUARANTINED。默认 `LONG_TERM_MEMORY_ENABLED=false`，完成迁移与双用户验证后再显式开启；安全回滚也必须保持关闭，不能恢复全局 ACTIVE 查询。
 
 **协议与可观测**
 
@@ -181,7 +182,10 @@ zhixing
 | v0.1 ✅ | RAG 全链路 + 多轮对话 + Web 控制台三页 + Docker Compose 一键部署 |
 | v0.2 ✅ | 自研 ReAct Agent（复合任务）、写操作人工确认与挂起恢复、跨供应商容错降级与熔断、Agent 事件前端（thinking / 工具时间线 / 确认弹窗） |
 | v1.0 ✅ | MCP 工具接入、简化版长期记忆（跨会话偏好注入）、单体 → 四模块拆分 |
-| **v1.1 ✅（当前）** | CI 门禁与开源卫生、embedding 备胎容错、评测数字公开、前端三页真实化、全量代码评审修复（三批次：confirm CAS / 会话回放 / SSE 收尾与错误细分 / trace seq / 404 语义 / MCP 交付默认） |
+| **v1.1 ✅** | CI 门禁与开源卫生、embedding 备胎容错、评测数字公开、前端三页真实化、全量代码评审修复（三批次：confirm CAS / 会话回放 / SSE 收尾与错误细分 / trace seq / 404 语义 / MCP 交付默认） |
+| **v2.0 ✅** | 认证、权限、审计、API token、MinIO、首启向导与管理后台 |
+| **v2.1 ✅（当前）** | 组织隔离、组织管理与三级意图路由全栈 |
+| **v2.2 🚧** | 用户对话归属、ADMIN 独立运维只读、长期记忆用户隔离与两阶段迁移 |
 
 ## License
 

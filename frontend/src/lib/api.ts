@@ -92,14 +92,20 @@ export function deleteKnowledgeBase(kbId: Id): Promise<void> {
   return request<void>(`/api/kb/${kbId}`, { method: "DELETE" });
 }
 
-// ===== Trace 观测（TraceController，v1.1 接线）=====
+// ===== Trace 观测：用户本人与独立 ADMIN 运维查询显式分流 =====
 
-export function listTraceRuns(size = 50): Promise<TraceRunPage> {
-  return request<TraceRunPage>(`/api/trace/runs?size=${size}`);
+export type TraceScope = "user" | "operations";
+
+function traceBase(scope: TraceScope): string {
+  return scope === "operations" ? "/api/admin/trace" : "/api/trace";
 }
 
-export function getTraceRun(id: Id): Promise<TraceRunDetail> {
-  return request<TraceRunDetail>(`/api/trace/runs/${id}`);
+export function listTraceRuns(size = 50, scope: TraceScope = "user"): Promise<TraceRunPage> {
+  return request<TraceRunPage>(`${traceBase(scope)}/runs?size=${size}`);
+}
+
+export function getTraceRun(id: Id, scope: TraceScope = "user"): Promise<TraceRunDetail> {
+  return request<TraceRunDetail>(`${traceBase(scope)}/runs/${id}`);
 }
 
 // ===== SSE 消费循环（QA / Agent 共用；分帧委托 lib/sse.ts）=====

@@ -20,8 +20,8 @@ public class MemoryProperties {
     @Data
     public static class LongTerm {
 
-        /** 长期记忆总开关（回合级异步仲裁 + 双链路注入）。 */
-        private boolean enabled = true;
+        /** 长期记忆总开关：默认关闭，归属迁移与双用户验证通过后由部署环境显式开启。 */
+        private boolean enabled = false;
 
         /** 注入的单次上限条数（超限取最近更新）。 */
         private int maxInject = 20;

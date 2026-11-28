@@ -10,10 +10,16 @@ services:
       - "5432:5432"
     volumes:
       - zhixing-pg-data:/var/lib/postgresql/data
-      # 首次启动自动建扩展 + 建表（docker-entrypoint-initdb.d 只在数据卷为空时执行；按文件名字母序 V1→V2→V3）
+      # 首次启动自动建扩展 + 建表（docker-entrypoint-initdb.d 只在数据卷为空时执行；按文件名字母序 V1→V9）
       - ./zhixing-bootstrap/src/main/resources/db/V1__init.sql:/docker-entrypoint-initdb.d/01-V1__init.sql:ro
       - ./zhixing-bootstrap/src/main/resources/db/V2__agent.sql:/docker-entrypoint-initdb.d/02-V2__agent.sql:ro
       - ./zhixing-bootstrap/src/main/resources/db/V3__memory.sql:/docker-entrypoint-initdb.d/03-V3__memory.sql:ro
+      - ./zhixing-bootstrap/src/main/resources/db/V4__auth.sql:/docker-entrypoint-initdb.d/04-V4__auth.sql:ro
+      - ./zhixing-bootstrap/src/main/resources/db/V5__m2.sql:/docker-entrypoint-initdb.d/05-V5__m2.sql:ro
+      - ./zhixing-bootstrap/src/main/resources/db/V6__org.sql:/docker-entrypoint-initdb.d/06-V6__org.sql:ro
+      - ./zhixing-bootstrap/src/main/resources/db/V7__intent_route.sql:/docker-entrypoint-initdb.d/07-V7__intent_route.sql:ro
+      - ./zhixing-bootstrap/src/main/resources/db/V8__user_ownership_expand.sql:/docker-entrypoint-initdb.d/08-V8__user_ownership_expand.sql:ro
+      - ./zhixing-bootstrap/src/main/resources/db/V9__user_ownership_validate.sql:/docker-entrypoint-initdb.d/09-V9__user_ownership_validate.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d zhixing"]
       interval: 5s
@@ -36,6 +42,11 @@ services:
       JAVA_OPTS: ${JAVA_OPTS:-}
     ports:
       - "9090:9090"
+    # 本地文件存储持久化：默认 storage.type=local 落盘 /app/data/files（application.yaml local-root
+    # 相对 /app 解析）；不挂卷则重建容器丢失原始文件、DB 文档行成孤儿。生产建议 MinIO（storage.type=minio）
+    volumes:
+      - zhixing-app-data:/app/data
 
 volumes:
   zhixing-pg-data:
+  zhixing-app-data:

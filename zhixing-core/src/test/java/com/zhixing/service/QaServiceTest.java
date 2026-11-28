@@ -14,6 +14,10 @@ import com.zhixing.core.memory.RewrittenQuery;
 import com.zhixing.core.memory.SessionMemory;
 import com.zhixing.core.memory.Summarizer;
 import com.zhixing.core.memory.Turn;
+import com.zhixing.core.ownership.OwnedSession;
+import com.zhixing.core.ownership.OwnedTestFixtures;
+import com.zhixing.core.ownership.UserContextQueries;
+import com.zhixing.core.ownership.UserTurnContexts;
 import com.zhixing.core.retrieval.CitedChunk;
 import com.zhixing.core.retrieval.RetrievalEngine;
 import com.zhixing.core.retrieval.RetrievalResult;
@@ -78,6 +82,12 @@ class QaServiceTest {
     private QaService qaService;
 
     private RecordingSink sink;
+
+    private OwnedSession owned;
+
+    private UserTurnContexts turnContexts;
+
+    private UserContextQueries contextQueries;
 
     /** 事件记录器：按序记 "event:dataJson"，终态成对断言的数据源。 */
     static class RecordingSink implements SseEventSink {
@@ -162,6 +172,11 @@ class QaServiceTest {
                 .thenReturn(new RetrievalResult(List.of(hit), List.of(hit), List.of(hit)));
 
         sink = new RecordingSink();
+        owned = OwnedTestFixtures.session(1L, 1L);
+        turnContexts = mock(UserTurnContexts.class);
+        contextQueries = mock(UserContextQueries.class);
+        when(turnContexts.createSession(any())).thenReturn(owned);
+        when(turnContexts.requireForAppend(anyLong())).thenReturn(owned);
         qaService = newQaService(new TraceProperties());
     }
 
@@ -186,12 +201,12 @@ class QaServiceTest {
     private QaService newQaService(TraceProperties traceProps, SessionMemory memory, Summarizer summarizer,
                                    QueryRewriter rewriter, RewriteProperties rewriteProps,
                                    com.zhixing.core.memory.LongTermMemoryService longTermMemory) {
-        return new QaService(fakeChat, retrievalEngine, sessionMapper, messageMapper,
+        return new QaService(fakeChat, retrievalEngine, messageMapper,
                 new TraceRecorder(traceRunMapper, traceNodeMapper, traceProps),
                 new RetrieveProperties(), new QaProperties(), new ObjectMapper(), Runnable::run,
                 memory, summarizer, rewriter, new SummaryProperties(), rewriteProps, longTermMemory,
                 mock(PermissionService.class),
-                stubRouter(), new com.zhixing.config.RouteProperties());
+                stubRouter(), new com.zhixing.config.RouteProperties(), turnContexts, contextQueries);
     }
 
     /** F11 路由桩：既有用例均显式带 kbId，路由器不被触达；mock 返回回落以防万一。 */
@@ -216,7 +231,7 @@ class QaServiceTest {
 
     @Test
     void 正常流_事件序start_content_sources_done且消息落库() {
-        qaService.runQa(request(), 1L, 100L, sink, List.of());
+        qaService.runQa(request(), owned, 100L, sink, List.of());
 
         assertThat(sink.events).hasSize(5);
         assertThat(sink.events.get(0)).startsWith("start:").contains("\"engine\":\"workflow\"");
@@ -249,7 +264,7 @@ class QaServiceTest {
         when(retrievalEngine.retrieve(anyLong(), any(), any(), any(RetrieveBudget.class), any()))
                 .thenThrow(new IllegalStateException("db down"));
 
-        qaService.runQa(request(), 1L, 100L, sink, List.of());
+        qaService.runQa(request(), owned, 100L, sink, List.of());
 
         assertThat(sink.events).hasSize(3);
         assertThat(sink.events.get(0)).startsWith("start:");
@@ -265,7 +280,7 @@ class QaServiceTest {
         fakeChat.deltas = List.of("小米 15 Ultra 搭载");
         fakeChat.failureAfterDeltas = new ModelClientException(ErrorType.TIMEOUT, "stream timeout");
 
-        qaService.runQa(request(), 1L, 100L, sink, List.of());
+        qaService.runQa(request(), owned, 100L, sink, List.of());
 
         assertThat(sink.events).hasSize(4);
         assertThat(sink.events.get(0)).startsWith("start:");
@@ -284,9 +299,9 @@ class QaServiceTest {
     void streamQa入口_无sessionId时建会话并保存user消息() {
         qaService.streamQa(request());
 
-        ArgumentCaptor<QaSession> sessionCaptor = ArgumentCaptor.forClass(QaSession.class);
-        verify(sessionMapper).insert(sessionCaptor.capture());
-        assertThat(sessionCaptor.getValue().getTitle()).hasSize(20);
+        ArgumentCaptor<String> titleCaptor = ArgumentCaptor.forClass(String.class);
+        verify(turnContexts).createSession(titleCaptor.capture());
+        assertThat(titleCaptor.getValue()).hasSize(20);
         // user + assistant 两条消息
         ArgumentCaptor<QaMessage> msgCaptor = ArgumentCaptor.forClass(QaMessage.class);
         verify(messageMapper, times(2)).insert(msgCaptor.capture());
@@ -300,7 +315,7 @@ class QaServiceTest {
         // 修复后落库失败不升级为链路失败——回答已送达，done.messageId=null 标记未持久化
         when(messageMapper.insert(any(QaMessage.class))).thenThrow(new IllegalStateException("jsonb write fail"));
 
-        qaService.runQa(request(), 1L, 100L, sink, List.of());
+        qaService.runQa(request(), owned, 100L, sink, List.of());
 
         assertThat(sink.events).hasSize(5);
         assertThat(sink.events.get(0)).startsWith("start:");
@@ -315,16 +330,16 @@ class QaServiceTest {
         off.setEnabled(false);
         TraceNodeMapper quietNodeMapper = mock(TraceNodeMapper.class);
         TraceRunMapper quietRunMapper = mock(TraceRunMapper.class);
-        QaService service = new QaService(fakeChat, retrievalEngine, sessionMapper, messageMapper,
+        QaService service = new QaService(fakeChat, retrievalEngine, messageMapper,
                 new TraceRecorder(quietRunMapper, quietNodeMapper, off),
                 new RetrieveProperties(), new QaProperties(), new ObjectMapper(), Runnable::run,
                 new SessionMemory(sessionMapper, messageMapper, new MemoryProperties()),
                 new Summarizer(fakeChat, new SummaryProperties()),
                 new NoopQueryRewriter(), new SummaryProperties(), new RewriteProperties(), memoryStub(),
                 mock(PermissionService.class),
-                stubRouter(), new com.zhixing.config.RouteProperties());
+                stubRouter(), new com.zhixing.config.RouteProperties(), turnContexts, contextQueries);
 
-        service.runQa(request(), 1L, 100L, sink, List.of());
+        service.runQa(request(), owned, 100L, sink, List.of());
 
         assertThat(sink.events).anyMatch(e -> e.startsWith("done:"));
         verify(quietNodeMapper, never()).insert(any(TraceNode.class));
@@ -338,13 +353,13 @@ class QaServiceTest {
         QueryRewriter rewriter = (history, summary, q) ->
                 new RewrittenQuery("Redmi K80 的电池容量是多少", List.of("K80", "电池"), true);
         SessionMemory memory = mock(SessionMemory.class);
-        when(memory.load(1L)).thenReturn(new MemoryView(null, List.of(
+        when(memory.load(owned)).thenReturn(new MemoryView(null, List.of(
                 new Turn("user", "15 Ultra 防水吗"), new Turn("assistant", "IP68 [1]。"))));
-        when(memory.completedTurns(1L)).thenReturn(1);
+        when(memory.completedTurns(owned)).thenReturn(1);
         QaService service = newQaService(new TraceProperties(), memory,
                 new Summarizer(fakeChat, new SummaryProperties()), rewriter, new RewriteProperties());
 
-        service.runQa(request(), 1L, 100L, sink, List.of());
+        service.runQa(request(), owned, 100L, sink, List.of());
 
         // DL-14 ①：system 在首位 + 历史原样交替 + 末条 user = 资料块 + 独立问题
         ChatRequest sent = fakeChat.lastStreamRequest;
@@ -378,29 +393,25 @@ class QaServiceTest {
         Summarizer summarizer = mock(Summarizer.class);
         when(summarizer.roll(any(), anyList())).thenReturn("新摘要文本");
         SessionMemory memory = mock(SessionMemory.class);
-        when(memory.load(1L)).thenReturn(new MemoryView("旧摘要", List.of(
+        when(memory.load(owned)).thenReturn(new MemoryView("旧摘要", List.of(
                 new Turn("user", "q8"), new Turn("assistant", "a8"))));
-        when(memory.completedTurns(1L)).thenReturn(9);
-        when(memory.turnsBeforeWindow(1L)).thenReturn(List.of(
+        when(memory.completedTurns(owned)).thenReturn(9);
+        when(memory.turnsBeforeWindow(owned)).thenReturn(List.of(
                 new Turn("user", "u1"), new Turn("assistant", "a1"),
                 new Turn("user", "u2"), new Turn("assistant", "a2"),
                 new Turn("user", "u3"), new Turn("assistant", "a3")));
         QaService service = newQaService(new TraceProperties(), memory,
                 summarizer, rewriter, new RewriteProperties());
 
-        service.runQa(request(), 1L, 100L, sink, List.of());
+        service.runQa(request(), owned, 100L, sink, List.of());
 
         // 素材策略：窗口外更早轮次全量送入（这里 3 轮 < 4 轮上限）
         ArgumentCaptor<List<Turn>> batchCaptor = ArgumentCaptor.forClass(List.class);
         verify(summarizer).roll(eq("旧摘要"), batchCaptor.capture());
         assertThat(batchCaptor.getValue()).extracting(Turn::content)
                 .containsExactly("u1", "a1", "u2", "a2", "u3", "a3");
-        // 落库：summary_text=新摘要、summarized_msg_id=本轮 user 消息 id
-        ArgumentCaptor<QaSession> patchCaptor = ArgumentCaptor.forClass(QaSession.class);
-        verify(sessionMapper).updateById(patchCaptor.capture());
-        assertThat(patchCaptor.getValue().getId()).isEqualTo(1L);
-        assertThat(patchCaptor.getValue().getSummaryText()).isEqualTo("新摘要文本");
-        assertThat(patchCaptor.getValue().getSummarizedMsgId()).isEqualTo(100L);
+        // 摘要通过 OwnedSession 写回，summarized_msg_id=本轮 user 消息 id
+        verify(memory).saveSummary(owned, 100L, "新摘要文本");
         // DL-14 ② 同步语义：本轮重写即用新摘要
         verify(rewriter).rewrite(anyList(), eq("新摘要文本"), any());
         // summarize + rewrite + llm_chat 三节点（窗口非空，rewrite 亦触发）
@@ -418,15 +429,16 @@ class QaServiceTest {
         Summarizer summarizer = mock(Summarizer.class);
         when(summarizer.roll(any(), anyList())).thenReturn("新摘要文本");
         SessionMemory memory = mock(SessionMemory.class);
-        when(memory.load(1L)).thenReturn(new MemoryView("旧摘要", List.of(
+        when(memory.load(owned)).thenReturn(new MemoryView("旧摘要", List.of(
                 new Turn("user", "q8"), new Turn("assistant", "a8"))));
-        when(memory.completedTurns(1L)).thenReturn(9);
-        when(memory.turnsBeforeWindow(1L)).thenReturn(List.of(
+        when(memory.completedTurns(owned)).thenReturn(9);
+        when(memory.turnsBeforeWindow(owned)).thenReturn(List.of(
                 new Turn("user", "u1"), new Turn("assistant", "a1")));
-        when(sessionMapper.updateById(any(QaSession.class))).thenThrow(new IllegalStateException("db write fail"));
+        org.mockito.Mockito.doThrow(new IllegalStateException("db write fail"))
+                .when(memory).saveSummary(owned, 100L, "新摘要文本");
         QaService service = newQaService(new TraceProperties(), memory, summarizer, rewriter, new RewriteProperties());
 
-        service.runQa(request(), 1L, 100L, sink, List.of());
+        service.runQa(request(), owned, 100L, sink, List.of());
 
         // 对齐 saveAssistantQuietly 语义：落库失败只告警，本轮链路仍用新摘要（下轮触发自愈）
         verify(rewriter).rewrite(anyList(), eq("新摘要文本"), any());
@@ -445,13 +457,13 @@ class QaServiceTest {
             throw new IllegalStateException("rewrite llm down");
         };
         SessionMemory memory = mock(SessionMemory.class);
-        when(memory.load(1L)).thenReturn(new MemoryView(null, List.of(
+        when(memory.load(owned)).thenReturn(new MemoryView(null, List.of(
                 new Turn("user", "q1"), new Turn("assistant", "a1"))));
-        when(memory.completedTurns(1L)).thenReturn(1);
+        when(memory.completedTurns(owned)).thenReturn(1);
         QaService service = newQaService(new TraceProperties(), memory,
                 new Summarizer(fakeChat, new SummaryProperties()), rewriter, new RewriteProperties());
 
-        service.runQa(request(), 1L, 100L, sink, List.of());
+        service.runQa(request(), owned, 100L, sink, List.of());
 
         // DL-14 ③ 降级不终态：检索用原问题 + 空关键词，终态仍是正常 sources+done
         verify(retrievalEngine).retrieve(eq(9L), eq(request().getQuestion()), eq(List.of()),
@@ -476,10 +488,10 @@ class QaServiceTest {
         off.setEnabled(false);
         QaService service = newQaService(new TraceProperties(), memory, summarizer, rewriter, off);
 
-        service.runQa(request(), 1L, 100L, sink, List.of());
+        service.runQa(request(), owned, 100L, sink, List.of());
 
         // 无记忆、无摘要、无重写
-        verify(memory, never()).load(anyLong());
+        verify(memory, never()).load(any());
         verify(summarizer, never()).roll(any(), anyList());
         verify(rewriter, never()).rewrite(anyList(), any(), any());
         // 阶段 1 的 4 参检索契约
@@ -498,16 +510,16 @@ class QaServiceTest {
     void 有长期记忆注入_多轮分支system后紧跟user偏好块() {
         com.zhixing.core.memory.LongTermMemoryService longTermMemory =
                 mock(com.zhixing.core.memory.LongTermMemoryService.class);
-        when(longTermMemory.injectionBlock()).thenReturn("【已知用户偏好】\n- 用户偏好深色模式");
+        when(longTermMemory.injectionBlock(owned)).thenReturn("【已知用户偏好】\n- 用户偏好深色模式");
         SessionMemory memory = mock(SessionMemory.class);
-        when(memory.load(1L)).thenReturn(new MemoryView(null, List.of(
+        when(memory.load(owned)).thenReturn(new MemoryView(null, List.of(
                 new Turn("user", "q1"), new Turn("assistant", "a1"))));
-        when(memory.completedTurns(1L)).thenReturn(1);
+        when(memory.completedTurns(owned)).thenReturn(1);
         QaService service = newQaService(new TraceProperties(), memory,
                 new Summarizer(fakeChat, new SummaryProperties()), new NoopQueryRewriter(),
                 new RewriteProperties(), longTermMemory);
 
-        service.runQa(request(), 1L, 100L, sink, List.of());
+        service.runQa(request(), owned, 100L, sink, List.of());
 
         // messages：system → user(偏好块) → user(q1) → assistant(a1) → user(资料+问题)
         ChatRequest sentReq = fakeChat.lastStreamRequest;
@@ -516,7 +528,7 @@ class QaServiceTest {
         assertThat(sentReq.getMessages().get(1).role()).isEqualTo("user");
         assertThat(sentReq.getMessages().get(1).content()).isEqualTo("【已知用户偏好】\n- 用户偏好深色模式");
         // 收尾触发：本轮 user 问题与 assistant 回答进入仲裁
-        verify(longTermMemory).arbitrateQuietlyAsync(org.mockito.ArgumentMatchers.eq(1L),
+        verify(longTermMemory).arbitrateQuietlyAsync(org.mockito.ArgumentMatchers.same(owned),
                 org.mockito.ArgumentMatchers.eq(request().getQuestion()),
                 org.mockito.ArgumentMatchers.eq("小米 15 Ultra 搭载6000mAh 电池 [1]。"));
     }
@@ -524,7 +536,7 @@ class QaServiceTest {
     @Test
     void 无长期记忆_qa链路事件序不破且零额外消息() {
         // setUp 默认 memoryStub()：injectionBlock=null、触发 no-op——回归断言与阶段 2 完全一致
-        qaService.runQa(request(), 1L, 100L, sink, List.of());
+        qaService.runQa(request(), owned, 100L, sink, List.of());
 
         assertThat(sink.events).hasSize(5);
         assertThat(sink.events.get(0)).startsWith("start:");

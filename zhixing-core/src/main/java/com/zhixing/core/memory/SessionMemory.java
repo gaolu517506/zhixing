@@ -2,6 +2,7 @@ package com.zhixing.core.memory;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.zhixing.config.MemoryProperties;
+import com.zhixing.core.ownership.OwnedSession;
 import com.zhixing.dao.entity.QaMessage;
 import com.zhixing.dao.entity.QaSession;
 import com.zhixing.dao.mapper.QaMessageMapper;
@@ -12,16 +13,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 
-/**
- * 会话记忆（详设 08-阶段2 §5）：滚动摘要 + 最近 N 轮完整对话的窗口视图。
- *
- * <p>窗口规则：轮 = user + assistant 成对；窗口截取按完整对收集、偶数对齐——
- * 尾部只有 user 没有 assistant 的半轮属于"正在进行的对话"，不进 window
- * （它的 assistant 还没产生，进窗口只会让下一条消息角色交替错位）。
- *
- * <p>查询策略：尾部 2N+1 条足以判定窗口（N 对 + 可能的尾部半轮 1 条）；
- * 窗口外的更早轮次只在摘要触发时经 {@link #turnsBeforeWindow} 按需查询，不随每次问答全量加载。
- */
+/** 会话记忆：滚动摘要 + 最近 N 轮完整对话；公开入口只接受已验证归属的会话能力。 */
 @Component
 public class SessionMemory {
 
@@ -29,9 +21,7 @@ public class SessionMemory {
     private static final String ROLE_ASSISTANT = "assistant";
 
     private final QaSessionMapper sessionMapper;
-
     private final QaMessageMapper messageMapper;
-
     private final MemoryProperties props;
 
     public SessionMemory(QaSessionMapper sessionMapper, QaMessageMapper messageMapper, MemoryProperties props) {
@@ -41,44 +31,42 @@ public class SessionMemory {
     }
 
     /** summary = qa_session.summary_text（可 null）；window = 最近 N 轮完整对话（升序）。 */
-    public MemoryView load(long sessionId) {
-        QaSession session = sessionMapper.selectById(sessionId);
-        String summary = session == null ? null : session.getSummaryText();
-        return new MemoryView(summary, slice(sessionId).window());
+    public MemoryView load(OwnedSession session) {
+        QaSession persisted = sessionMapper.selectOwnedById(session.id(), session.ownerUserId());
+        String summary = persisted == null ? null : persisted.getSummaryText();
+        return new MemoryView(summary, slice(session.id()).window());
     }
 
-    /** 已完成的完整轮数 = assistant 消息计数（窗口外的也计入——摘要触发条件用它）。 */
-    public int completedTurns(long sessionId) {
+    /** 已完成的完整轮数 = assistant 消息计数。 */
+    public int completedTurns(OwnedSession session) {
         Long count = messageMapper.selectCount(new LambdaQueryWrapper<QaMessage>()
-                .eq(QaMessage::getSessionId, sessionId)
+                .eq(QaMessage::getSessionId, session.id())
                 .eq(QaMessage::getRole, ROLE_ASSISTANT));
         return count == null ? 0 : count.intValue();
     }
 
-    /**
-     * 窗口之外的更早完整轮次（升序）。摘要触发时由 QaService 取用（素材策略：最早 4 轮增量）。
-     * 窗口不满 N 轮时所有完整轮都在窗口内，本方法返回空列表。
-     */
-    public List<Turn> turnsBeforeWindow(long sessionId) {
-        Long boundaryId = slice(sessionId).boundaryId();
+    /** 窗口之外的更早完整轮次（升序）。 */
+    public List<Turn> turnsBeforeWindow(OwnedSession session) {
+        Long boundaryId = slice(session.id()).boundaryId();
         if (boundaryId == null) {
             return List.of();
         }
         List<QaMessage> earlier = messageMapper.selectList(new LambdaQueryWrapper<QaMessage>()
-                .eq(QaMessage::getSessionId, sessionId)
+                .eq(QaMessage::getSessionId, session.id())
                 .lt(QaMessage::getId, boundaryId)
                 .orderByAsc(QaMessage::getId));
         return pairAll(earlier);
     }
 
+    /** 摘要只能写回同一属主的会话，避免 capability 获取后发生归属变化造成错写。 */
+    public void saveSummary(OwnedSession session, long summarizedMsgId, String summary) {
+        sessionMapper.updateOwnedSummary(session.id(), session.ownerUserId(), summary, summarizedMsgId);
+    }
+
     private record Slice(Long boundaryId, List<Turn> window) {
     }
 
-    /**
-     * 窗口切片：取尾部 2N+1 条，从尾部按 (user, assistant) 完整对向前收集至多 N 对。
-     * boundaryId = 窗口最早一条 user 消息的 id（其之前即"窗口外更早轮次"）；
-     * 窗口未满（会话轮数 < N）时 boundaryId 为 null。
-     */
+    /** 尾部 2N+1 条足以判定窗口，尾部 user 半轮不进入 window。 */
     private Slice slice(long sessionId) {
         int n = props.getWindowSize();
         List<QaMessage> tail = messageMapper.selectList(new LambdaQueryWrapper<QaMessage>()
@@ -91,7 +79,6 @@ public class SessionMemory {
         List<Turn> window = new ArrayList<>();
         Long boundaryId = null;
         int i = asc.size() - 1;
-        // 尾部半轮：最后一条是 user（assistant 还没落库）→ 不进窗口
         if (i >= 0 && isUser(asc.get(i))) {
             i--;
         }
@@ -109,7 +96,6 @@ public class SessionMemory {
         return new Slice(boundaryId, List.copyOf(window));
     }
 
-    /** 全量升序消息按位配对（写入路径保证 user 先于 assistant，防御性校验首元素）。 */
     private static List<Turn> pairAll(List<QaMessage> msgs) {
         List<Turn> turns = new ArrayList<>();
         for (int i = 0; i + 1 < msgs.size(); i += 2) {

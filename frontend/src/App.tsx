@@ -103,7 +103,7 @@ export default function App() {
           <Route path="/" element={<Navigate to="/chat" replace />} />
           <Route path="/chat" element={<ChatPage />} />
           <Route path="/kb" element={<KbPage />} />
-          <Route path="/trace" element={<TracePage />} />
+          <Route path="/trace" element={<TracePage scope="user" />} />
           <Route
             element={
               <RequireAdmin>
@@ -121,6 +121,7 @@ export default function App() {
               <Route path="audit" element={<AdminAuditPage />} />
               <Route path="routes" element={<AdminRoutesPage />} />
               <Route path="health" element={<AdminHealthPage />} />
+              <Route path="trace" element={<TracePage scope="operations" />} />
             </Route>
           </Route>
         </Route>

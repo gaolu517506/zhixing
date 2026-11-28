@@ -43,7 +43,7 @@ jobs:
       - name: Apply database migrations
         run: |
           for f in zhixing-bootstrap/src/main/resources/db/V*.sql; do
-            psql postgresql://postgres:postgres@localhost:5432/zhixing -f "$f"
+            psql --set=ON_ERROR_STOP=1 postgresql://postgres:postgres@localhost:5432/zhixing -f "$f"
           done
 
       - name: Run backend tests

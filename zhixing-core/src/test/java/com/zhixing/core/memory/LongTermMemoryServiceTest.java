@@ -1,6 +1,8 @@
 package com.zhixing.core.memory;
 
 import com.zhixing.config.MemoryProperties;
+import com.zhixing.core.ownership.OwnedSession;
+import com.zhixing.core.ownership.OwnedTestFixtures;
 import com.zhixing.dao.entity.AgentMemory;
 import com.zhixing.dao.mapper.AgentMemoryMapper;
 import org.junit.jupiter.api.BeforeEach;
@@ -13,35 +15,30 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-/**
- * 长期记忆门面单测（任务书 §3）：注入块拼装/截断/无记忆 null/开关关闭；触发开关关闭零调用、
- * 仲裁异常静默、池拒绝静默。关键红线：门面自身绝不抛出（QaService/AgentService 零防御依赖它）。
- */
 class LongTermMemoryServiceTest {
 
     private MemoryArbiter arbiter;
-
     private MemoryWriter writer;
-
     private AgentMemoryMapper memoryMapper;
-
     private MemoryProperties props;
-
     private Executor memoryPool;
-
     private LongTermMemoryService service;
+    private OwnedSession session;
 
-    private static AgentMemory mem(long id, String content) {
+    private static AgentMemory mem(long id, String content, long userId) {
         AgentMemory m = new AgentMemory();
         m.setId(id);
         m.setContent(content);
         m.setStatus("ACTIVE");
+        m.setUserId(userId);
         return m;
     }
 
@@ -51,57 +48,60 @@ class LongTermMemoryServiceTest {
         writer = mock(MemoryWriter.class);
         memoryMapper = mock(AgentMemoryMapper.class);
         props = new MemoryProperties();
-        memoryPool = Runnable::run;   // 同步直跑：任务体在当前线程执行，便于断言
+        props.getLongTerm().setEnabled(true);
+        memoryPool = Runnable::run;
         service = new LongTermMemoryService(arbiter, writer, memoryMapper, props, memoryPool);
+        session = OwnedTestFixtures.session(77L, 42L);
     }
 
-    // ===== 注入 =====
-
     @Test
-    void 注入块_逐条拼装() {
-        when(memoryMapper.selectList(any())).thenReturn(List.of(mem(1L, "偏好A"), mem(2L, "偏好B")));
+    void 注入块_逐条拼装且只读本人() {
+        when(memoryMapper.selectActiveByUser(42L, 20)).thenReturn(
+                List.of(mem(1L, "偏好A", 42L), mem(2L, "偏好B", 42L)));
 
-        assertThat(service.injectionBlock()).isEqualTo("【已知用户偏好】\n- 偏好A\n- 偏好B");
+        assertThat(service.injectionBlock(session)).isEqualTo("【已知用户偏好】\n- 偏好A\n- 偏好B");
+        verify(memoryMapper).selectActiveByUser(42L, 20);
     }
 
     @Test
     void 注入块_超2000字符截断() {
-        when(memoryMapper.selectList(any())).thenReturn(List.of(mem(1L, "长".repeat(3000))));
+        when(memoryMapper.selectActiveByUser(42L, 20)).thenReturn(List.of(mem(1L, "长".repeat(3000), 42L)));
 
-        String block = service.injectionBlock();
-        assertThat(block).isNotNull().hasSize(2000);
+        assertThat(service.injectionBlock(session)).isNotNull().hasSize(2000);
     }
 
     @Test
     void 无ACTIVE记忆_返回null() {
-        when(memoryMapper.selectList(any())).thenReturn(List.of());
+        when(memoryMapper.selectActiveByUser(42L, 20)).thenReturn(List.of());
 
-        assertThat(service.injectionBlock()).isNull();
+        assertThat(service.injectionBlock(session)).isNull();
     }
 
     @Test
-    void 开关关闭_注入返回null且零查询() {
-        props.getLongTerm().setEnabled(false);
+    void 默认关闭_注入与仲裁均零查询零提交() {
+        MemoryProperties defaults = new MemoryProperties();
+        Executor neverPool = task -> {
+            throw new AssertionError("默认关闭不应提交任务");
+        };
+        LongTermMemoryService guarded = new LongTermMemoryService(arbiter, writer, memoryMapper, defaults, neverPool);
 
-        assertThat(service.injectionBlock()).isNull();
-        verify(memoryMapper, never()).selectList(any());
+        assertThat(guarded.injectionBlock(session)).isNull();
+        guarded.arbitrateQuietlyAsync(session, "问题", "回答");
+        verify(memoryMapper, never()).selectActiveByUser(any(), any(Integer.class));
+        verify(arbiter, never()).arbitrate(anyList(), anyList());
     }
-
-    // ===== 触发 =====
 
     @Test
     void 触发_异步任务内完成仲裁与落库() {
-        props.getLongTerm().setEnabled(true);
-        when(memoryMapper.selectList(any())).thenReturn(List.of(mem(12L, "旧偏好")));
-        when(arbiter.arbitrate(anyList(), anyList())).thenReturn(
-                List.of(new MemoryOp("ADD", null, "新事实")));
+        when(memoryMapper.selectActiveByUser(42L, 20)).thenReturn(List.of(mem(12L, "旧偏好", 42L)));
+        when(arbiter.arbitrate(anyList(), anyList())).thenReturn(List.of(new MemoryOp("ADD", null, "新事实")));
 
-        service.arbitrateQuietlyAsync(77L, "问题", "回答");
+        service.arbitrateQuietlyAsync(session, "问题", "回答");
 
         verify(arbiter).arbitrate(anyList(), anyList());
         verify(writer).apply(org.mockito.ArgumentMatchers.argThat(
                         ops -> ops.size() == 1 && "ADD".equals(ops.get(0).action())),
-                org.mockito.ArgumentMatchers.eq(77L));
+                same(session));
     }
 
     @Test
@@ -112,19 +112,44 @@ class LongTermMemoryServiceTest {
         };
         LongTermMemoryService guarded = new LongTermMemoryService(arbiter, writer, memoryMapper, props, neverPool);
 
-        guarded.arbitrateQuietlyAsync(77L, "问题", "回答");
+        guarded.arbitrateQuietlyAsync(session, "问题", "回答");
 
         verify(arbiter, never()).arbitrate(anyList(), anyList());
+        verify(memoryMapper, never()).selectActiveByUser(any(), any(Integer.class));
     }
 
     @Test
     void 触发_仲裁任务内异常_静默不外泄() {
-        when(memoryMapper.selectList(any())).thenReturn(List.of());
+        when(memoryMapper.selectActiveByUser(42L, 20)).thenReturn(List.of());
         when(arbiter.arbitrate(anyList(), anyList())).thenThrow(new IllegalStateException("llm down"));
 
-        assertThatCode(() -> service.arbitrateQuietlyAsync(77L, "问题", "回答"))
+        assertThatCode(() -> service.arbitrateQuietlyAsync(session, "问题", "回答"))
                 .doesNotThrowAnyException();
         verify(writer, never()).apply(anyList(), any());
+    }
+
+    @Test
+    void 触发_异步线程身份被清空或替换_仍使用提交时捕获的userId() {
+        Executor identityHostilePool = task -> {
+            // 模拟 QA-pool / memory-pool 无请求身份，或外层已切换成他人身份
+            com.zhixing.common.auth.AuthContext.clear();
+            com.zhixing.common.auth.AuthContext.set(new com.zhixing.common.auth.CurrentUser(
+                    999L, "intruder", "USER", com.zhixing.common.auth.AuthChannel.WEB));
+            try {
+                task.run();
+            } finally {
+                com.zhixing.common.auth.AuthContext.clear();
+            }
+        };
+        LongTermMemoryService async = new LongTermMemoryService(arbiter, writer, memoryMapper, props, identityHostilePool);
+        when(memoryMapper.selectActiveByUser(42L, 20)).thenReturn(List.of());
+        when(arbiter.arbitrate(anyList(), anyList())).thenReturn(List.of(new MemoryOp("ADD", null, "事实")));
+
+        async.arbitrateQuietlyAsync(session, "问题", "回答");
+
+        verify(memoryMapper).selectActiveByUser(42L, 20);
+        verify(memoryMapper, never()).selectActiveByUser(eq(999L), any(Integer.class));
+        verify(writer).apply(anyList(), same(session));
     }
 
     @Test
@@ -134,7 +159,7 @@ class LongTermMemoryServiceTest {
         };
         LongTermMemoryService rejecting = new LongTermMemoryService(arbiter, writer, memoryMapper, props, rejectingPool);
 
-        assertThatCode(() -> rejecting.arbitrateQuietlyAsync(77L, "问题", "回答"))
+        assertThatCode(() -> rejecting.arbitrateQuietlyAsync(session, "问题", "回答"))
                 .doesNotThrowAnyException();
         verify(arbiter, never()).arbitrate(anyList(), anyList());
     }

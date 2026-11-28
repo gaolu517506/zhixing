@@ -1,8 +1,6 @@
 package com.zhixing.core.agent;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.zhixing.common.BusinessException;
-import com.zhixing.common.ErrorCode;
 import com.zhixing.dao.entity.AgentRun;
 import com.zhixing.dao.mapper.AgentRunMapper;
 import com.zhixing.infra.llm.dto.ToolCall;
@@ -50,22 +48,6 @@ public class ConfirmManager {
         } catch (Exception e) {
             throw new IllegalStateException("挂起快照落库失败 runId=" + runId, e);
         }
-    }
-
-    /**
-     * 恢复加载：status 必须 = WAITING_CONFIRM，否则拒绝（非法状态/不存在均为客户端误用）。
-     * 错误码说明：Q 段现无适配码且 common/ 本线禁改，暂用 A0000 + 文案，已报 lead 裁决。
-     */
-    public AgentRun loadResumable(long runId) {
-        AgentRun run = runMapper.selectById(runId);
-        if (run == null) {
-            throw new BusinessException(ErrorCode.CLIENT_ERROR, "Agent run 不存在：" + runId);
-        }
-        if (!"WAITING_CONFIRM".equals(run.getStatus())) {
-            throw new BusinessException(ErrorCode.CLIENT_ERROR,
-                    "当前状态不允许确认操作：" + run.getStatus());
-        }
-        return run;
     }
 
     public List<ChatMessage> deserializeMessages(String snapshot) {

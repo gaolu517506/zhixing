@@ -63,6 +63,9 @@ class AuditWiringIntegrationTest {
     private AgentRunMapper runMapper;
 
     @Autowired
+    private com.zhixing.dao.mapper.QaSessionMapper sessionMapper;
+
+    @Autowired
     private AuditEventMapper auditMapper;
 
     @Autowired
@@ -73,6 +76,8 @@ class AuditWiringIntegrationTest {
     private final List<Long> kbIds = new ArrayList<>();
 
     private final List<Long> runIds = new ArrayList<>();
+
+    private final List<Long> sessionIds = new ArrayList<>();
 
     private final List<Long> docIds = new ArrayList<>();
 
@@ -97,6 +102,10 @@ class AuditWiringIntegrationTest {
             runMapper.deleteById(runId);
         }
         runIds.clear();
+        for (Long sessionId : sessionIds) {
+            sessionMapper.deleteById(sessionId);
+        }
+        sessionIds.clear();
         for (Long kbId : kbIds) {
             memberMapper.delete(new LambdaQueryWrapper<KbMember>().eq(KbMember::getKbId, kbId));
             kbMapper.deleteById(kbId);
@@ -117,9 +126,18 @@ class AuditWiringIntegrationTest {
     }
 
     private long seedWaitingRun(long kbId, String pendingTool) {
+        com.zhixing.dao.entity.QaSession session = new com.zhixing.dao.entity.QaSession();
+        session.setId(cn.hutool.core.util.IdUtil.getSnowflakeNextId());
+        session.setTitle("audit-confirm");
+        session.setUserId(USER.id());
+        session.setCreatedAt(LocalDateTime.now());
+        session.setUpdatedAt(LocalDateTime.now());
+        sessionMapper.insert(session);
+        sessionIds.add(session.getId());
+
         AgentRun run = new AgentRun();
         run.setId(cn.hutool.core.util.IdUtil.getSnowflakeNextId());
-        run.setSessionId(1L);
+        run.setSessionId(session.getId());
         run.setKbId(kbId);
         run.setUserId(USER.id());
         run.setInput("审计确认链路");

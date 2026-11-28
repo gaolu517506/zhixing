@@ -7,6 +7,7 @@ const SUB_PAGES = [
   { to: "/admin/audit", label: "审计查询" },
   { to: "/admin/routes", label: "路由配置" },
   { to: "/admin/health", label: "系统健康" },
+  { to: "/admin/trace", label: "运维 Trace" },
 ];
 
 /** 管理后台壳（PRD §5.2⑥）：左侧子页导航 + 内容区；入口由 RequireAdmin 守卫。 */

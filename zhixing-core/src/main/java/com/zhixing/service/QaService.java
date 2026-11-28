@@ -1,11 +1,9 @@
 package com.zhixing.service;
 
 import cn.hutool.core.util.IdUtil;
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zhixing.common.BusinessException;
 import com.zhixing.common.ErrorCode;
-import com.zhixing.common.auth.AuthContext;
 import com.zhixing.config.QaProperties;
 import com.zhixing.config.RetrieveProperties;
 import com.zhixing.config.RewriteProperties;
@@ -16,6 +14,9 @@ import com.zhixing.core.memory.RewrittenQuery;
 import com.zhixing.core.memory.SessionMemory;
 import com.zhixing.core.memory.Summarizer;
 import com.zhixing.core.memory.Turn;
+import com.zhixing.core.ownership.OwnedSession;
+import com.zhixing.core.ownership.UserContextQueries;
+import com.zhixing.core.ownership.UserTurnContexts;
 import com.zhixing.core.retrieval.CitedChunk;
 import com.zhixing.core.retrieval.RetrievalEngine;
 import com.zhixing.core.retrieval.RetrievalResult;
@@ -23,7 +24,6 @@ import com.zhixing.core.retrieval.RetrieveBudget;
 import com.zhixing.dao.entity.QaMessage;
 import com.zhixing.dao.entity.QaSession;
 import com.zhixing.dao.mapper.QaMessageMapper;
-import com.zhixing.dao.mapper.QaSessionMapper;
 import com.zhixing.infra.llm.ChatClient;
 import com.zhixing.infra.llm.ModelClientException;
 import com.zhixing.infra.llm.StreamCallback;
@@ -80,8 +80,6 @@ public class QaService {
 
     private final RetrievalEngine retrievalEngine;
 
-    private final QaSessionMapper sessionMapper;
-
     private final QaMessageMapper messageMapper;
 
     private final TraceRecorder trace;
@@ -120,9 +118,12 @@ public class QaService {
 
     private final com.zhixing.config.RouteProperties routeProps;
 
+    private final UserTurnContexts turnContexts;
+
+    private final UserContextQueries contextQueries;
+
     public QaService(ChatClient chatClient,
                      RetrievalEngine retrievalEngine,
-                     QaSessionMapper sessionMapper,
                      QaMessageMapper messageMapper,
                      TraceRecorder trace,
                      RetrieveProperties retrieveProps,
@@ -137,10 +138,11 @@ public class QaService {
                      com.zhixing.core.memory.LongTermMemoryService longTermMemory,
                      PermissionService permissionService,
                      IntentRouter intentRouter,
-                     com.zhixing.config.RouteProperties routeProps) {
+                     com.zhixing.config.RouteProperties routeProps,
+                     UserTurnContexts turnContexts,
+                     UserContextQueries contextQueries) {
         this.chatClient = chatClient;
         this.retrievalEngine = retrievalEngine;
-        this.sessionMapper = sessionMapper;
         this.messageMapper = messageMapper;
         this.trace = trace;
         this.retrieveProps = retrieveProps;
@@ -156,6 +158,8 @@ public class QaService {
         this.permissionService = permissionService;
         this.intentRouter = intentRouter;
         this.routeProps = routeProps;
+        this.turnContexts = turnContexts;
+        this.contextQueries = contextQueries;
         this.promptTemplate = loadTemplate("prompts/rag-v0.md");
         this.systemTemplate = loadTemplate("prompts/rag-system-v1.md");
     }
@@ -186,15 +190,17 @@ public class QaService {
         // 不可调用（走查抓获：IllegalStateException）；同步段算好传入（沿 AgentService 传播先例）
         final List<Long> routeAccessible =
                 req.getKbId() != null ? List.of() : permissionService.accessibleKbIds();
-        long sessionId = ensureSession(req);
-        long userMsgId = saveUserMessage(sessionId, req.getQuestion());
+        OwnedSession session = req.getSessionId() == null
+                ? turnContexts.createSession(truncate(req.getQuestion(), TITLE_MAX_LENGTH))
+                : turnContexts.requireForAppend(req.getSessionId());
+        long userMsgId = saveUserMessage(session.id(), req.getQuestion());
         SseEmitter emitter = new SseEmitter(qaProps.getEmitterTimeoutMs());
         SseEmitterSink sink = new SseEmitterSink(emitter);
-        CompletableFuture.runAsync(() -> runQa(req, sessionId, userMsgId, sink, routeAccessible), qaPool)
+        CompletableFuture.runAsync(() -> runQa(req, session, userMsgId, sink, routeAccessible), qaPool)
                 .whenComplete((v, t) -> {
                     if (t != null) {
                         // runQa 内部已兜底所有 Exception；到这里只剩 Error/池拒绝等意外，补一次终态
-                        log.error("QA 链路意外崩溃 sessionId={}", sessionId, t);
+                        log.error("QA 链路意外崩溃 sessionId={}", session.id(), t);
                         sink.trySend("error", new SseError(ErrorCode.SERVER_ERROR.code(), "服务内部错误"));
                         sink.trySend("done", new SseDone(null, null, null, null));
                         sink.complete();
@@ -205,8 +211,9 @@ public class QaService {
 
     // ===== 链路编排（包可见：QaServiceTest 直调并断言事件序）=====
 
-    void runQa(QaStreamRequest req, long sessionId, long userMsgId, SseEventSink sink,
+    void runQa(QaStreamRequest req, OwnedSession session, long userMsgId, SseEventSink sink,
                List<Long> routeAccessible) {
+        long sessionId = session.id();
         long runId = trace.startRun("QA", sessionId);
         TraceContext ctx = new TraceContext(runId, new AtomicInteger());
         long start = System.currentTimeMillis();
@@ -238,8 +245,8 @@ public class QaService {
             MemoryView memory = null;
             RewrittenQuery rewritten;
             if (rewriteProps.isEnabled()) {
-                memory = sessionMemory.load(sessionId);
-                memory = rollSummaryIfNeeded(sessionId, userMsgId, memory, runId, ctx);
+                memory = sessionMemory.load(session);
+                memory = rollSummaryIfNeeded(session, userMsgId, memory, runId, ctx);
                 rewritten = rewriteIfNeeded(memory, req.getQuestion(), runId, ctx);
             } else {
                 rewritten = new RewrittenQuery(req.getQuestion(), List.of(), false);
@@ -253,7 +260,7 @@ public class QaService {
             sources = toSourceRefs(result.fused());
 
             // 长期记忆注入（R-T4 §2.3）：多轮分支 system 后追加 user 块；单 prompt 分支追加在模板前部
-            String memoryBlock = longTermMemory.injectionBlock();
+            String memoryBlock = longTermMemory.injectionBlock(session);
             List<ChatMessage> messages = memory != null
                     ? buildMultiTurnMessages(memory, rewritten.standaloneQuestion(), result.fused(), memoryBlock)
                     : List.of(ChatMessage.user(
@@ -261,7 +268,7 @@ public class QaService {
                                     : memoryBlock + "\n\n" + buildPrompt(req.getQuestion(), result.fused())));
 
             ChatUsage[] usageHolder = new ChatUsage[1];
-            trace.node(runId, ctx.seq(), "llm_chat", messages, () -> {
+            trace.node(runId, ctx.seq(), "llm_chat", traceMetadata(messages), () -> {
                 chatClient.stream(buildChatRequest(messages), new StreamCallback() {
                     @Override
                     public void onContent(String delta) {
@@ -295,7 +302,7 @@ public class QaService {
         finish(sessionId, sink, runId, start, content, sources, usage, failure);
 
         // 回合收尾后：长期记忆异步仲裁（R-T4 §2.2；response 不等待，异常自吞）
-        longTermMemory.arbitrateQuietlyAsync(sessionId, req.getQuestion(), content.toString());
+        longTermMemory.arbitrateQuietlyAsync(session, req.getQuestion(), content.toString());
     }
 
     /**
@@ -392,23 +399,23 @@ public class QaService {
      * 降级不终态（DL-14 ③）：roll 异常只告警并维持旧摘要（trace 已记 FAILED 节点），链路照走。
      * 节点边界对齐全库约定：trace 只包被点名的操作（roll），落库在节点外、失败不记为摘要失败。
      */
-    private MemoryView rollSummaryIfNeeded(long sessionId, long userMsgId, MemoryView memory,
+    private MemoryView rollSummaryIfNeeded(OwnedSession session, long userMsgId, MemoryView memory,
                                            long runId, TraceContext ctx) {
         try {
-            if (sessionMemory.completedTurns(sessionId) < summaryProps.getTriggerTurns()) {
+            if (sessionMemory.completedTurns(session) < summaryProps.getTriggerTurns()) {
                 return memory;
             }
-            List<Turn> older = sessionMemory.turnsBeforeWindow(sessionId);
+            List<Turn> older = sessionMemory.turnsBeforeWindow(session);
             if (older.isEmpty()) {
                 return memory;
             }
             List<Turn> batch = older.subList(0, Math.min(SUMMARIZE_BATCH_TURNS * 2, older.size()));
             String rolled = trace.node(runId, ctx.seq(), "summarize", batch,
                     () -> summarizer.roll(memory.summary(), batch));
-            saveSummaryQuietly(sessionId, userMsgId, rolled);
+            saveSummaryQuietly(session, userMsgId, rolled);
             return new MemoryView(rolled, memory.window());
         } catch (Exception e) {
-            log.warn("摘要生成失败，维持旧值 sessionId={}: {}", sessionId, e.getMessage());
+            log.warn("摘要生成失败，维持旧值 sessionId={}: {}", session.id(), e.getMessage());
             return memory;
         }
     }
@@ -417,17 +424,11 @@ public class QaService {
      * 摘要落库兜底（语义对齐 saveAssistantQuietly）：失败只留日志，本轮仍用新摘要——
      * 触发条件未变，下轮提问会重新滚动，不因一次写库抖动把旧摘要带回链路。
      */
-    private void saveSummaryQuietly(long sessionId, long userMsgId, String summary) {
+    private void saveSummaryQuietly(OwnedSession session, long userMsgId, String summary) {
         try {
-            QaSession patch = new QaSession();
-            patch.setId(sessionId);
-            patch.setSummaryText(summary);
-            // 语义：摘要已覆盖到本轮 user 消息之前的全部轮次
-            patch.setSummarizedMsgId(userMsgId);
-            patch.setUpdatedAt(LocalDateTime.now());
-            sessionMapper.updateById(patch);
+            sessionMemory.saveSummary(session, userMsgId, summary);
         } catch (Exception e) {
-            log.warn("摘要落库失败 sessionId={}（本轮仍用新摘要）: {}", sessionId, e.getMessage());
+            log.warn("摘要落库失败 sessionId={}（本轮仍用新摘要）: {}", session.id(), e.getMessage());
         }
     }
 
@@ -465,25 +466,6 @@ public class QaService {
     }
 
     // ===== 会话与消息 =====
-
-    private long ensureSession(QaStreamRequest req) {
-        if (req.getSessionId() != null) {
-            QaSession existing = sessionMapper.selectById(req.getSessionId());
-            if (existing == null) {
-                throw new BusinessException(ErrorCode.SESSION_NOT_FOUND);
-            }
-            return existing.getId();
-        }
-        QaSession session = new QaSession();
-        session.setId(IdUtil.getSnowflakeNextId());
-        session.setTitle(truncate(req.getQuestion(), TITLE_MAX_LENGTH));
-        // 操作者维度回填（V4 §④）：v2.0 起新会话必填（AuthFilter 保证请求已认证）
-        session.setUserId(AuthContext.current().id());
-        session.setCreatedAt(LocalDateTime.now());
-        session.setUpdatedAt(LocalDateTime.now());
-        sessionMapper.insert(session);
-        return session.getId();
-    }
 
     private long saveUserMessage(long sessionId, String question) {
         QaMessage message = new QaMessage();
@@ -555,6 +537,13 @@ public class QaService {
         return material.toString();
     }
 
+    /** LLM Trace 只保留结构元数据，长期记忆块与完整 prompt 不落 trace_node。 */
+    private static java.util.Map<String, Object> traceMetadata(List<ChatMessage> messages) {
+        return java.util.Map.of(
+                "messageCount", messages.size(),
+                "roles", messages.stream().map(ChatMessage::role).toList());
+    }
+
     private static String truncate(String text, int max) {
         if (text == null || text.length() <= max) {
             return text;
@@ -565,19 +554,11 @@ public class QaService {
     // ===== 查询 =====
 
     public List<QaSession> listSessions() {
-        return sessionMapper.selectList(new LambdaQueryWrapper<QaSession>()
-                .orderByDesc(QaSession::getId)
-                .last("LIMIT 50"));
+        return contextQueries.sessions(50);
     }
 
     public List<QaMessage> listMessages(long sessionId) {
-        QaSession session = sessionMapper.selectById(sessionId);
-        if (session == null) {
-            throw new BusinessException(ErrorCode.SESSION_NOT_FOUND);
-        }
-        return messageMapper.selectList(new LambdaQueryWrapper<QaMessage>()
-                .eq(QaMessage::getSessionId, sessionId)
-                .orderByAsc(QaMessage::getId));
+        return contextQueries.messages(sessionId);
     }
 
     ObjectMapper objectMapper() {
