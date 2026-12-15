@@ -175,6 +175,9 @@ public class AgentService {
 
     public SseEmitter confirm(long runId, boolean approved) {
         AgentRun suspended = confirmManager.loadResumable(runId);
+        // F-07（T9-1）：仅发起人或系统 ADMIN 可确认挂起恢复——同库者不得劫持他人确认流。
+        // 置于 CAS 之前：属主不符者连恢复名额都不许抢占
+        requireRunOwner(suspended, "确认该任务");
         // SSE 同权（02 §B2）：续跑沿用发起 run 的库权限语义——挂起期间权限被收回时在此拦截
         if (suspended.getKbId() != null) {
             permissionService.requireAccess(suspended.getKbId());
@@ -230,16 +233,19 @@ public class AgentService {
     // ===== 入口三：取消 =====
 
     public void cancel(long runId) {
+        // F-04（T9-1）：两分支统一「先查 DB 行校验属主，再取消」——活动表无属主信息，
+        // 以 agent_run.user_id（V4 §④）为准；活动表命中分支同样不得绕过属主判定
+        AgentRun run = runMapper.selectById(runId);
+        if (run == null) {
+            throw new BusinessException(ErrorCode.CLIENT_ERROR, "Agent run 不存在：" + runId);
+        }
+        requireRunOwner(run, "取消该任务");
         AgentCancellation cancellation = active.get(runId);
         if (cancellation != null) {
             cancellation.cancel();
             return;
         }
         // 活动表查不到：进程重启后的 RUNNING 残留行直接标记 CANCELLED
-        AgentRun run = runMapper.selectById(runId);
-        if (run == null) {
-            throw new BusinessException(ErrorCode.CLIENT_ERROR, "Agent run 不存在：" + runId);
-        }
         if (!"RUNNING".equals(run.getStatus())) {
             throw new BusinessException(ErrorCode.CLIENT_ERROR, "当前状态不可取消：" + run.getStatus());
         }
@@ -250,10 +256,25 @@ public class AgentService {
         runMapper.updateById(patch);
     }
 
+    /** F-05（T9-1）：运行列表按发起人收敛（agent_run.user_id）；系统 ADMIN 豁免。 */
     public List<AgentRun> listRuns(Long sessionId) {
+        com.zhixing.common.auth.CurrentUser user = AuthContext.current();
         return runMapper.selectList(new LambdaQueryWrapper<AgentRun>()
                 .eq(sessionId != null, AgentRun::getSessionId, sessionId)
+                .eq(!user.isAdmin(), AgentRun::getUserId, user.id())
                 .orderByDesc(AgentRun::getId));
+    }
+
+    /**
+     * run 属主判定单点（F-04/F-07 同口径）：发起人或系统 ADMIN，违规 FORBIDDEN（A0006）。
+     * 残留历史行 userId 为 null 时一律视为非属主（仅系统 ADMIN 可操作）。
+     */
+    private static void requireRunOwner(AgentRun run, String action) {
+        com.zhixing.common.auth.CurrentUser user = AuthContext.current();
+        if (user.isAdmin() || user.id().equals(run.getUserId())) {
+            return;
+        }
+        throw new BusinessException(ErrorCode.FORBIDDEN, "仅运行发起人可" + action);
     }
 
     // ===== 公共：起流（run 与 confirm 共用）=====
@@ -346,6 +367,11 @@ public class AgentService {
         if (sessionId != null) {
             QaSession existing = sessionMapper.selectById(sessionId);
             if (existing == null) {
+                throw new BusinessException(ErrorCode.SESSION_NOT_FOUND);
+            }
+            // F-02（T9-1）：跨用户会话注入封堵——与 QA 侧同口径。防枚举：与不存在
+            // 同码同文案（SESSION_NOT_FOUND），不泄露他人会话的存在性
+            if (!AuthContext.current().isAdmin() && !userId.equals(existing.getUserId())) {
                 throw new BusinessException(ErrorCode.SESSION_NOT_FOUND);
             }
             return existing.getId();

@@ -14,6 +14,7 @@ import com.zhixing.infra.llm.dto.ToolCall;
 import com.zhixing.dao.mapper.AgentRunMapper;
 import com.zhixing.dao.mapper.QaMessageMapper;
 import com.zhixing.dao.mapper.QaSessionMapper;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -34,6 +35,7 @@ import static org.mockito.Mockito.when;
 /**
  * confirm 的 CAS 抢占（P0，全量评审 20261027）：写工具的单次执行保证由
  * resumeFromConfirm 的影响行数守卫承担——0 行 = 名额已被占用，必须拒绝而非执行。
+ * F-07 新语义适配：confirm 校验 run 属主——挂起 run 播种为当前登录用户（id=1）发起。
  */
 class AgentServiceConfirmCasTest {
 
@@ -51,6 +53,8 @@ class AgentServiceConfirmCasTest {
 
     @BeforeEach
     void setUp() {
+        com.zhixing.common.auth.AuthContext.set(new com.zhixing.common.auth.CurrentUser(
+                1L, "owner", "USER", com.zhixing.common.auth.AuthChannel.WEB));
         engine = mock(ReActEngine.class);
         runMapper = mock(AgentRunMapper.class);
         confirmManager = mock(ConfirmManager.class);
@@ -61,6 +65,8 @@ class AgentServiceConfirmCasTest {
         suspended.setId(77L);
         suspended.setSessionId(1L);
         suspended.setKbId(9L);
+        // F-07：挂起 run 属主 = 当前登录用户
+        suspended.setUserId(1L);
         suspended.setInput("删掉它");
         suspended.setStatus("WAITING_CONFIRM");
         suspended.setIterations(1);
@@ -80,6 +86,11 @@ class AgentServiceConfirmCasTest {
                 mock(com.zhixing.core.memory.LongTermMemoryService.class),
                 mock(com.zhixing.infra.trace.TraceRecorder.class),
                 mock(PermissionService.class), mock(AuditRecorder.class));
+    }
+
+    @AfterEach
+    void clearAuth() {
+        com.zhixing.common.auth.AuthContext.clear();
     }
 
     @Test
