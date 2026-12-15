@@ -238,16 +238,30 @@ public class OrgService {
                 .toList();
     }
 
-    /** PUT 全量替换库归属（差量 ASSIGN/UNASSIGN，一条 ORG_CHANGE 汇总）。 */
+    /**
+     * PUT 全量替换库归属（差量 ASSIGN/UNASSIGN，一条 ORG_CHANGE 汇总）。
+     * F-03（T9-1）归属劫持收敛：org 归属变更仅系统 ADMIN 可跨库操作（含从他组织夺取）；
+     * 组织管理员只能 ASSIGN 当前未归属（org_id IS NULL）的库。违规一律 NOT_FOUND
+     * （防枚举：与「知识库不存在」同文案，不泄露他组织库的存在性）；校验全部前置于
+     * 写入循环——任一目标违规即整体拒绝，不产生部分写入。
+     */
     @Transactional
     public void putKbs(long orgId, PutKbsRequest request) {
         CurrentUser caller = requireSystemAdminOrOrgAdmin(orgId);
         requireOrg(orgId);
         List<Long> targetIds = request.kbIds() == null ? List.of() : request.kbIds();
+        Map<Long, KbKnowledgeBase> targets = new LinkedHashMap<>();
         for (Long kbId : targetIds) {
-            if (kbId == null || kbMapper.selectById(kbId) == null) {
+            KbKnowledgeBase kb = kbId == null ? null : kbMapper.selectById(kbId);
+            if (kb == null) {
                 throw new BusinessException(ErrorCode.NOT_FOUND, "知识库不存在：" + kbId);
             }
+            // 归属劫持防线：目标库已归属他组织时，仅系统 ADMIN 可改归属；组织管理员
+            // 只能动未归属库（orgId == orgId 即本组织既有归属，幂等保留不拦截）
+            if (kb.getOrgId() != null && kb.getOrgId() != orgId && !caller.isAdmin()) {
+                throw new BusinessException(ErrorCode.NOT_FOUND, "知识库不存在：" + kbId);
+            }
+            targets.put(kbId, kb);
         }
 
         Map<Long, String> existing = new HashMap<>();
@@ -261,7 +275,8 @@ public class OrgService {
                 patch.setId(kbId);
                 patch.setOrgId(orgId);
                 kbMapper.updateById(patch);
-                changes.add(kbChange("ASSIGN", kbId, existing.get(kbId)));
+                changes.add(kbChange("ASSIGN", kbId, targets.get(kbId).getName(),
+                        targets.get(kbId).getOrgId(), orgId));
             }
         }
         for (Map.Entry<Long, String> entry : existing.entrySet()) {
@@ -270,7 +285,7 @@ public class OrgService {
                 patch.setId(entry.getKey());
                 patch.setOrgId(null);
                 kbMapper.updateById(patch);
-                changes.add(kbChange("UNASSIGN", entry.getKey(), entry.getValue()));
+                changes.add(kbChange("UNASSIGN", entry.getKey(), entry.getValue(), orgId, null));
             }
         }
 
@@ -360,11 +375,14 @@ public class OrgService {
         return change;
     }
 
-    private Map<String, Object> kbChange(String op, Long kbId, String kbName) {
+    /** 库归属变更明细（F-03：ASSIGN/UNASSIGN 均记归属迁移 from→to，与成员明细对齐）。 */
+    private Map<String, Object> kbChange(String op, Long kbId, String kbName, Long fromOrgId, Long toOrgId) {
         Map<String, Object> change = new LinkedHashMap<>();
         change.put("op", op);
         change.put("kbId", kbId);
         change.put("kbName", kbName);
+        change.put("from", fromOrgId);
+        change.put("to", toOrgId);
         return change;
     }
 

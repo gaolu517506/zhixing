@@ -108,13 +108,14 @@ public class KbService {
     }
 
     /**
-     * 上传：入口过库权限（成员即可写文档；删库才是库管理员动作）→ hash 判重（**先于落盘**，
+     * 上传：入口过文档写面权限（F-13，T9-1：requireKbWrite——org 归属库仅直属库成员
+     * 可写，org 扩面只读；无归属 ALL 库登录用户可写）→ hash 判重（**先于落盘**，
      * 重复文件不写磁盘不建行）→ 落盘 → 建行（UPLOADED）→ 异步入库。
      * 判重与建行之间无锁，同文件并发上传理论上可双写——单用户模式风险可忽略（注释留痕）。
      */
     public UploadOutcome upload(Long kbId, MultipartFile file) {
         requireKb(kbId);
-        permissionService.requireAccess(kbId);
+        permissionService.requireKbWrite(kbId);
 
         String original = file.getOriginalFilename();
         String fileName = FileNameUtil.getName(original == null ? "" : original);
@@ -182,10 +183,15 @@ public class KbService {
         return doc;
     }
 
-    /** 删文档：权限由 getDocument 按归属库判定（Agent 工具路径同样经此收敛）。 */
+    /**
+     * 删文档：读可见性由 getDocument 按归属库判定；删除是破坏性管理动作，写面提级
+     * requireKbAdmin（F-13，T9-1：kb_document 无属主列，ALL 库从此仅库 ADMIN/系统 ADMIN
+     * 可删文档；Agent delete_document 工具路径同样经此收敛）。
+     */
     @Transactional
     public void deleteDocument(Long documentId) {
         KbDocument doc = getDocument(documentId);
+        permissionService.requireKbAdmin(doc.getKbId());
         chunkMapper.deleteByDocId(documentId);
         docMapper.deleteById(documentId);
         try {

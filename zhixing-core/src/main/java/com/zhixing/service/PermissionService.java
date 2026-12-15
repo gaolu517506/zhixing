@@ -23,6 +23,15 @@ public interface PermissionService {
     void requireKbAdmin(Long kbId);
 
     /**
+     * 要求当前登录用户可向指定库写文档（F-13，T9-1 lead 裁决语义，02 §B9）：
+     * 系统 ADMIN 或直属库成员放行；org 归属库（kb.orgId != null）额外要求直属库成员角色
+     * ——org 归属只扩大可见范围，不授写权（org 普通成员/管理员不可上传删除）；
+     * 无归属且 visibility=ALL 的库对任何登录用户放行；其余沿用 requireAccess 语义（PRIVATE
+     * 无归属非成员拒绝）。
+     */
+    void requireKbWrite(Long kbId);
+
+    /**
      * 当前登录用户可见的库 ID 全集（visibility=ALL ∪ 直属成员），供列表收敛单点查询。
      */
     List<Long> accessibleKbIds();
