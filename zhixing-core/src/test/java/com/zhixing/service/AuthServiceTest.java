@@ -97,6 +97,32 @@ class AuthServiceTest {
         verify(userMapper, never()).insert(any(AuthUser.class));
     }
 
+    // ===== F-09（T9-1）setup 密码服务端强度校验（与建用户 6~64 规则一致） =====
+
+    @Test
+    void setup_密码过短与超长拒绝且同款文案() {
+        when(userMapper.selectCount(isNull())).thenReturn(0L);
+        // 1 字符（审计 F-09 的原始攻击形态：绕过前端直调）
+        assertThatThrownBy(() -> service.setup(new AuthService.SetupRequest("root", "x")))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage("password 长度须在 6~64 之间")
+                .satisfies(e -> assertThat(((BusinessException) e).getErrorCode())
+                        .isEqualTo(ErrorCode.CLIENT_ERROR));
+        // 65 字符
+        assertThatThrownBy(() -> service.setup(new AuthService.SetupRequest("root", "p".repeat(65))))
+                .isInstanceOf(BusinessException.class)
+                .hasMessage("password 长度须在 6~64 之间");
+        verify(userMapper, never()).insert(any(AuthUser.class));
+    }
+
+    @Test
+    void setup_密码6与64边界通过() {
+        when(userMapper.selectCount(isNull())).thenReturn(0L);
+        assertThat(service.setup(new AuthService.SetupRequest("root", "p".repeat(6))).token()).isNotBlank();
+        assertThat(service.setup(new AuthService.SetupRequest("root", "p".repeat(64))).token()).isNotBlank();
+        verify(userMapper, org.mockito.Mockito.times(2)).insert(any(AuthUser.class));
+    }
+
     // ===== 登录防枚举与锁定 =====
 
     @Test

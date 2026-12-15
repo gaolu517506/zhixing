@@ -139,6 +139,11 @@ public class AuthService {
 
     public LoginResult setup(SetupRequest req) {
         String username = req.username().trim();
+        // F-09（T9-1）：服务端密码强度校验，与 AdminUserService 建用户规则完全一致
+        //（6~64，同款文案同款错误码）——前端向导的 ≥6 禁用只是体验层，绕过前端直调必须拦
+        if (req.password().length() < 6 || req.password().length() > 64) {
+            throw new BusinessException(ErrorCode.CLIENT_ERROR, "password 长度须在 6~64 之间");
+        }
         AuthUser user;
         synchronized (setupLock) {
             if (userMapper.selectCount(null) > 0) {
