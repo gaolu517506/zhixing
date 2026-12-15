@@ -54,6 +54,8 @@ class AgentServiceMemoryInjectionTest {
         QaSessionMapper sessionMapper = mock(QaSessionMapper.class);
         com.zhixing.dao.entity.QaSession existing = new com.zhixing.dao.entity.QaSession();
         existing.setId(77L);
+        // F-02 新语义适配：ensureSession 校验会话属主——播种会话属主即当前登录用户（id=1）
+        existing.setUserId(1L);
         when(sessionMapper.selectById(77L)).thenReturn(existing);
         service = new AgentService(engine, mock(ConfirmManager.class), mock(ToolRegistry.class),
                 mock(ToolExecutor.class), mock(AgentRunMapper.class), sessionMapper,

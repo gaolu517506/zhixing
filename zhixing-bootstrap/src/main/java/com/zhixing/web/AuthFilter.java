@@ -28,9 +28,11 @@ import java.util.List;
  * 未命中且存在线 B 的 TokenResolver 时走开放 API token → AuthContext 注入，finally 清除
  * （线程池复用下漏清会把身份泄漏给下一个请求，契约级要求）。
  *
- * <p>白名单仅：/api/health、/api/auth/login、/api/auth/setup*（首启向导）、actuator health；
- * CORS 预检（OPTIONS）不拦。白名单之外的任何请求无有效凭据一律 HTTP 401 + A0005
- * （v2.0 认证段显式引入真实状态码，Result 业务码协议不变；A0007 配额超限按 429 翻译）。
+ * <p>白名单仅：/api/health、/api/auth/login、/api/auth/setup、/api/auth/setup-status
+ * （首启向导，F-08 收敛为精确集合）、actuator health；CORS 预检（OPTIONS）不拦。
+ * 含「..」段（含编码变体）的路径不进白名单，一律落到认证判定。白名单之外的任何请求
+ * 无有效凭据一律 HTTP 401 + A0005（v2.0 认证段显式引入真实状态码，Result 业务码协议
+ * 不变；A0007 配额超限按 429 翻译）。
  *
  * <p>token 主语判定顺序（§B5）：先查 WEB 会话未命中 → 再查 api_token（线 B 实现落位后生效，
  * 未落位时 ObjectProvider 为空、API token 一律 401）。
@@ -44,13 +46,14 @@ public class AuthFilter extends OncePerRequestFilter {
 
     private static final String BEARER_PREFIX = "Bearer ";
 
-    /** 精确白名单路径；/api/auth/setup* 前缀（setup / setup-status）单列。 */
+    /** 精确白名单路径（F-08，T9-1：/api/auth/setup* 前缀匹配收敛为精确集合——
+     * /api/auth/setupxyz 等前缀搭车路径一律进入认证判定）。 */
     private static final List<String> WHITELIST = List.of(
             "/api/health",
             "/api/auth/login",
+            "/api/auth/setup",
+            "/api/auth/setup-status",
             "/actuator/health");
-
-    private static final String SETUP_PREFIX = "/api/auth/setup";
 
     private final AuthService authService;
 
@@ -71,7 +74,25 @@ public class AuthFilter extends OncePerRequestFilter {
             return true;
         }
         String path = request.getRequestURI();
-        return WHITELIST.contains(path) || path.startsWith(SETUP_PREFIX);
+        // F-08（T9-1）防穿越（取严格侧）：原始或解码后含「..」段（含 %2e%2e 等编码形态）
+        // 的请求一律不放行白名单——落到认证判定（未凭据即 401），白名单精确匹配
+        return !containsParentSegment(path) && WHITELIST.contains(path);
+    }
+
+    /**
+     * 路径穿越判定：对原始 URI 与 URL 解码结果各查一次「..」——解码兜住
+     * %2e%2e / %2E%2E / ..%2f 等编码变体；解码失败按可疑处理（严格侧）。
+     * 业务白名单路径不含「..」，误杀面为零。
+     */
+    private static boolean containsParentSegment(String uri) {
+        if (uri == null || uri.contains("..")) {
+            return uri != null;
+        }
+        try {
+            return java.net.URLDecoder.decode(uri, StandardCharsets.UTF_8).contains("..");
+        } catch (Exception e) {
+            return true;
+        }
     }
 
     @Override

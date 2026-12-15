@@ -472,6 +472,9 @@ public class QaService {
             if (existing == null) {
                 throw new BusinessException(ErrorCode.SESSION_NOT_FOUND);
             }
+            // F-02（T9-1）：跨用户会话注入封堵——已存在会话校验属主。防枚举：与不存在
+            // 同码同文案（SESSION_NOT_FOUND），不泄露他人会话的存在性
+            requireSessionOwner(existing);
             return existing.getId();
         }
         QaSession session = new QaSession();
@@ -564,8 +567,11 @@ public class QaService {
 
     // ===== 查询 =====
 
+    /** F-01（T9-1）：会话列表按属主收敛（qa_session.user_id，V4 §④）；系统 ADMIN 豁免。 */
     public List<QaSession> listSessions() {
+        com.zhixing.common.auth.CurrentUser user = AuthContext.current();
         return sessionMapper.selectList(new LambdaQueryWrapper<QaSession>()
+                .eq(!user.isAdmin(), QaSession::getUserId, user.id())
                 .orderByDesc(QaSession::getId)
                 .last("LIMIT 50"));
     }
@@ -575,9 +581,21 @@ public class QaService {
         if (session == null) {
             throw new BusinessException(ErrorCode.SESSION_NOT_FOUND);
         }
+        // F-01（T9-1）：消息读取校验会话属主。防枚举：非属主与不存在同码同文案，
+        // 不泄露他人会话的存在性
+        requireSessionOwner(session);
         return messageMapper.selectList(new LambdaQueryWrapper<QaMessage>()
                 .eq(QaMessage::getSessionId, sessionId)
                 .orderByAsc(QaMessage::getId));
+    }
+
+    /** 会话属主判定单点（F-01/F-02 同口径）：属主或系统 ADMIN；违规抛 SESSION_NOT_FOUND。 */
+    private static void requireSessionOwner(QaSession session) {
+        com.zhixing.common.auth.CurrentUser user = AuthContext.current();
+        if (user.isAdmin() || user.id().equals(session.getUserId())) {
+            return;
+        }
+        throw new BusinessException(ErrorCode.SESSION_NOT_FOUND);
     }
 
     ObjectMapper objectMapper() {

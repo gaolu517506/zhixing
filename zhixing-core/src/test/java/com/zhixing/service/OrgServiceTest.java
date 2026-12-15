@@ -254,6 +254,68 @@ class OrgServiceTest {
                 .isInstanceOf(BusinessException.class);
     }
 
+    // ===== F-03（T9-1）归属劫持收敛 =====
+
+    @Test
+    void putKbs_组织管理员ASSIGN他组织归属库_整体拒绝且零写入() {
+        stubOrgAdminMembership(9L, ORG_A_ADMIN.id());
+        when(orgMapper.selectById(9L)).thenReturn(org(9L, "售后部"));
+        AuthContext.set(ORG_A_ADMIN);
+        KbKnowledgeBase hijacked = new KbKnowledgeBase();
+        hijacked.setId(21L);
+        hijacked.setName("他组织库");
+        hijacked.setOrgId(8L);
+        when(kbMapper.selectById(21L)).thenReturn(hijacked);
+
+        assertThatThrownBy(() -> service.putKbs(9L, new OrgService.PutKbsRequest(List.of(21L))))
+                .isInstanceOf(BusinessException.class)
+                .hasMessageContaining("知识库不存在"); // 防枚举：与他组织库不存在同文案
+        verify(kbMapper, never()).updateById(any(KbKnowledgeBase.class));
+        verify(audit, never()).record(any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void putKbs_系统ADMIN跨组织改归属_成功且审计记录from到to() {
+        when(orgMapper.selectById(9L)).thenReturn(org(9L, "售后部"));
+        KbKnowledgeBase hijacked = new KbKnowledgeBase();
+        hijacked.setId(21L);
+        hijacked.setName("他组织库");
+        hijacked.setOrgId(8L);
+        when(kbMapper.selectById(21L)).thenReturn(hijacked);
+        when(kbMapper.selectList(any())).thenReturn(List.of()); // 组织 9 现无归属库
+
+        service.putKbs(9L, new OrgService.PutKbsRequest(List.of(21L)));
+
+        ArgumentCaptor<KbKnowledgeBase> patch = ArgumentCaptor.forClass(KbKnowledgeBase.class);
+        verify(kbMapper).updateById(patch.capture());
+        assertThat(patch.getValue().getOrgId()).isEqualTo(9L);
+        ArgumentCaptor<String> detail = ArgumentCaptor.forClass(String.class);
+        verify(audit).record(any(), any(), any(), any(), any(), any(), detail.capture());
+        assertThat(detail.getValue()).contains("\"op\":\"ASSIGN\"").contains("\"from\":8").contains("\"to\":9");
+    }
+
+    @Test
+    void putKbs_校验前置_部分目标违规不产生部分写入() {
+        stubOrgAdminMembership(9L, ORG_A_ADMIN.id());
+        when(orgMapper.selectById(9L)).thenReturn(org(9L, "售后部"));
+        AuthContext.set(ORG_A_ADMIN);
+        KbKnowledgeBase unowned = new KbKnowledgeBase();
+        unowned.setId(22L);
+        unowned.setName("未归属库");
+        unowned.setOrgId(null);
+        KbKnowledgeBase hijacked = new KbKnowledgeBase();
+        hijacked.setId(21L);
+        hijacked.setName("他组织库");
+        hijacked.setOrgId(8L);
+        when(kbMapper.selectById(22L)).thenReturn(unowned);
+        when(kbMapper.selectById(21L)).thenReturn(hijacked);
+
+        // 第一目标合法、第二目标违规：校验全量前置于写入循环 → 一个都不写
+        assertThatThrownBy(() -> service.putKbs(9L, new OrgService.PutKbsRequest(List.of(22L, 21L))))
+                .isInstanceOf(BusinessException.class);
+        verify(kbMapper, never()).updateById(any(KbKnowledgeBase.class));
+    }
+
     // ===== me 组装 =====
 
     @Test

@@ -17,6 +17,7 @@ import com.zhixing.dao.mapper.TraceRunMapper;
 import com.zhixing.infra.llm.dto.ToolCall;
 import com.zhixing.infra.trace.TraceContext;
 import com.zhixing.infra.trace.TraceRecorder;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -38,6 +39,7 @@ import static org.mockito.Mockito.when;
  * confirm 续跑段 seq 重复从 1 起（2026-10-26，如 run 2114658485683064832 三节点全 1）。
  * 锁死两点：① pending 工具节点与续跑引擎收到同一个 TraceContext；② 计数器从挂起前
  * 首段已落节点的 max(seq) 续起，不再各自归零。
+ * F-07 新语义适配：confirm 校验 run 属主——挂起 run 播种为当前登录用户（id=1）发起。
  */
 class AgentServiceTraceSeqTest {
 
@@ -59,6 +61,8 @@ class AgentServiceTraceSeqTest {
 
     @BeforeEach
     void setUp() {
+        com.zhixing.common.auth.AuthContext.set(new com.zhixing.common.auth.CurrentUser(
+                1L, "owner", "USER", com.zhixing.common.auth.AuthChannel.WEB));
         engine = mock(ReActEngine.class);
         runMapper = mock(AgentRunMapper.class);
         confirmManager = mock(ConfirmManager.class);
@@ -73,6 +77,8 @@ class AgentServiceTraceSeqTest {
         suspended.setId(77L);
         suspended.setSessionId(1L);
         suspended.setKbId(9L);
+        // F-07：挂起 run 属主 = 当前登录用户
+        suspended.setUserId(1L);
         suspended.setInput("删掉它");
         suspended.setStatus("WAITING_CONFIRM");
         suspended.setIterations(1);
@@ -92,6 +98,11 @@ class AgentServiceTraceSeqTest {
                 mock(QaMessageMapper.class), new AgentProperties(), Runnable::run,
                 mock(com.zhixing.core.memory.LongTermMemoryService.class),
                 traceRecorder, mock(PermissionService.class), mock(AuditRecorder.class));
+    }
+
+    @AfterEach
+    void clearAuth() {
+        com.zhixing.common.auth.AuthContext.clear();
     }
 
     @Test

@@ -137,4 +137,59 @@ class PermissionServiceImplTest {
         when(kbMapper.selectAccessibleIds(1L)).thenReturn(List.of(9L, 10L));
         assertThat(service.accessibleKbIds()).containsExactly(9L, 10L);
     }
+
+    // ===== F-13（T9-1）文档写面 requireKbWrite =====
+
+    private KbKnowledgeBase orgKb(String visibility, Long orgId) {
+        KbKnowledgeBase kb = kb(visibility);
+        kb.setOrgId(orgId);
+        return kb;
+    }
+
+    @Test
+    void requireKbWrite_org归属库_非直属成员拒绝() {
+        loginAs("USER");
+        when(kbMapper.selectById(9L)).thenReturn(orgKb("PRIVATE", 5L));
+        // 直属库成员查询 0 行——即使调用者是归属组织的成员（orgMemberMapper 命中也不豁免）
+        when(memberMapper.selectCount(any())).thenReturn(0L);
+        when(orgMemberMapper.selectCount(any())).thenReturn(1L);
+        assertThatThrownBy(() -> service.requireKbWrite(9L))
+                .isInstanceOf(BusinessException.class)
+                .satisfies(e -> assertThat(((BusinessException) e).getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+    }
+
+    @Test
+    void requireKbWrite_org归属库_直属成员放行() {
+        loginAs("USER");
+        when(kbMapper.selectById(9L)).thenReturn(orgKb("PRIVATE", 5L));
+        when(memberMapper.selectCount(any())).thenReturn(1L);
+        assertThatCode(() -> service.requireKbWrite(9L)).doesNotThrowAnyException();
+    }
+
+    @Test
+    void requireKbWrite_org归属库_系统管理员放行() {
+        loginAs("ADMIN");
+        when(kbMapper.selectById(9L)).thenReturn(orgKb("PRIVATE", 5L));
+        when(memberMapper.selectCount(any())).thenReturn(0L);
+        assertThatCode(() -> service.requireKbWrite(9L)).doesNotThrowAnyException();
+    }
+
+    @Test
+    void requireKbWrite_无归属ALL库_登录用户放行() {
+        loginAs("USER");
+        when(kbMapper.selectById(9L)).thenReturn(orgKb("ALL", null));
+        // 写面判定先过直属成员查询（0 行非成员），再落到「ALL 且无归属」放行分支
+        when(memberMapper.selectCount(any())).thenReturn(0L);
+        assertThatCode(() -> service.requireKbWrite(9L)).doesNotThrowAnyException();
+    }
+
+    @Test
+    void requireKbWrite_无归属PRIVATE库_非成员沿用requireAccess语义拒绝() {
+        loginAs("USER");
+        when(kbMapper.selectById(9L)).thenReturn(orgKb("PRIVATE", null));
+        when(memberMapper.selectCount(any())).thenReturn(0L);
+        assertThatThrownBy(() -> service.requireKbWrite(9L))
+                .isInstanceOf(BusinessException.class)
+                .satisfies(e -> assertThat(((BusinessException) e).getErrorCode()).isEqualTo(ErrorCode.FORBIDDEN));
+    }
 }

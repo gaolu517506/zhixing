@@ -17,9 +17,10 @@ import java.time.LocalDateTime;
 import java.util.List;
 
 /**
- * Trace 观测查询（02-技术方案 §B2 调用点清单）：run 详情按归属收敛——本人（qa_session.user_id
- * 归属）或系统 ADMIN 可见，非归属人统一 A0006（不泄露他人 run 的存在性）。
- * 列表仍为登录用户全量（任务书 §①仅约束详情；管理视图由线 3/B7 演进）。
+ * Trace 观测查询（02-技术方案 §B2 调用点清单）：run 详情与列表均按归属收敛——
+ * 本人（qa_session.user_id 归属）或系统 ADMIN 可见，非归属人统一 A0006（不泄露他人
+ * run 的存在性）。F-06（T9-1）：列表镜像详情的属主判定口径（bizId → qa_session.user_id），
+ * 非 ADMIN 仅见自己会话的 run。
  */
 @Service
 public class TraceService {
@@ -56,6 +57,39 @@ public class TraceService {
         return new TraceRunDetail(TraceRunItem.of(run), nodes);
     }
 
+    /**
+     * F-06（T9-1）列表属主收敛：镜像 {@link #getRunDetail} 的判定口径——非 ADMIN 的
+     * 可见集 = bizId 指向本人 qa_session 的 run（INGEST 等非会话 run 与详情一致地对
+     * 非 ADMIN 不可见）；系统 ADMIN 全量。过滤下沉 SQL（bizId IN 本人会话集），
+     * 分页与 total 同口径，不出现「总数对不上条目」的泄漏面。
+     */
+    public TraceRunPage listRuns(String bizType, int page, int size) {
+        CurrentUser user = AuthContext.current();
+        List<Long> ownedSessionIds = List.of();
+        if (!user.isAdmin()) {
+            ownedSessionIds = sessionMapper.selectList(new LambdaQueryWrapper<QaSession>()
+                            .select(QaSession::getId)
+                            .eq(QaSession::getUserId, user.id()))
+                    .stream().map(QaSession::getId).toList();
+            if (ownedSessionIds.isEmpty()) {
+                return new TraceRunPage(List.of(), 0, page, size);
+            }
+        }
+        long total = runMapper.selectCount(baseWrapper(bizType, ownedSessionIds, user));
+        List<TraceRunItem> items = runMapper.selectList(baseWrapper(bizType, ownedSessionIds, user)
+                        .orderByDesc(TraceRun::getId)
+                        .last("LIMIT " + size + " OFFSET " + (long) (page - 1) * size))
+                .stream().map(TraceRunItem::of).toList();
+        return new TraceRunPage(items, total, page, size);
+    }
+
+    /** 列表查询基础条件（bizType 过滤 + 属主过滤；每次新建 wrapper，避免 LIMIT 串入 count）。 */
+    private LambdaQueryWrapper<TraceRun> baseWrapper(String bizType, List<Long> ownedSessionIds, CurrentUser user) {
+        return new LambdaQueryWrapper<TraceRun>()
+                .eq(bizType != null && !bizType.isBlank(), TraceRun::getBizType, bizType)
+                .in(!user.isAdmin(), TraceRun::getBizId, ownedSessionIds);
+    }
+
     // ===== 视图（自 TraceController 下沉，协议不变） =====
 
     /** 详情页 input/output 展示截断长度（落库上限 2000，前端只需预览）。 */
@@ -82,6 +116,10 @@ public class TraceService {
     }
 
     public record TraceRunDetail(TraceRunItem run, List<TraceNodeItem> nodes) {
+    }
+
+    /** run 列表分页（自 TraceController 下沉，JSON 协议不变）。 */
+    public record TraceRunPage(List<TraceRunItem> items, long total, int page, int size) {
     }
 
     private static String preview(String text) {
