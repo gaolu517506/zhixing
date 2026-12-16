@@ -1,4 +1,4 @@
-# 知行模块拓扑与包结构契约（structure · v1.0）
+# 知行模块拓扑与包结构契约（structure · v1.1.2）
 
 > 本契约为知行工程的结构冻结规格：模块拓扑、依赖方向、每模块完整包树、启动类与扫描配置、前端工程结构。全部轨道的「车道边界」以本契约为准。
 > 命名总约定：系统名「知行」；groupId `com.zhixing`；根 artifactId `zhixing`；模块 `zhixing-bootstrap` / `zhixing-framework` / `zhixing-infra-ai` / `zhixing-mcp-server`；根包 `com.zhixing`；context-path `/api/zhixing`；审计 tenant `zhixing`；S3 桶 `zhixing-sources` / `zhixing-assets`；默认向量集合 `zhixing_default_store`；ES 索引 `zhixing_keyword_store`。`rag.*` 配置键族属对外契约，逐字保留（`rag` 为通用技术词，非品牌词）；带品牌前缀的顶层开关段统一以 `zhixing` 作为前缀段（键结构不变，仅前缀随目标品牌替换）。
@@ -940,4 +940,14 @@ admin 子页面（`src/pages/admin/`，共 12 个一级菜单入口，展开为 
 | 观察者模式 | StreamCallback | 流式事件的异步通知 |
 | AOP | @RagTraceNode、@ChatRateLimit（ChatRateLimiterConfig） | 链路追踪和限流逻辑与业务代码解耦 |
 
-> 状态：已冻结 v1.0。变更须经主控仲裁后更新版本号并广播全部轨道。
+## 10. agent 态接缝语义（v1.1.2 补；交接轮裁决，台账 §6「ReAct 契约缺口」闭环）
+
+主控已核实参考实现：ReAct 引擎不在其工程范围内（无引擎类、无外部服务 client、无服务地址配置键，聊天链路无档位分支），in-repo 资产为「展示级双态接缝」。知行同构交付，语义冻结如下：
+
+1. **双态枚举与绑定**：`rag/config/OrchestrationMode`（WORKFLOW / AGENT；`of(String)` 大小写不敏感解析，非法值回落 WORKFLOW）；`rag/config/OrchestrationProperties` 绑定 `zhixing.engine.type`（默认 `workflow`，见 config.md §7.1）。
+2. **AGENT 档位为展示级接缝**：无引擎类、无外部 ReAct 服务 client、无服务地址配置键；`/rag/v3/chat` 链路（RAGChatController → StreamChatPipeline）**无运行时分支**——配置为 agent 时仍执行同一套 WORKFLOW 编排管线，聊天系统提示词固定取 `AgentPromptSlot.SYSTEM_CHAT`。
+3. **档位的实际作用面（全部为展示/管理）**：① `AgentProfileAdminService(Impl)` 按档位统计各档案 effective / inactive 槽位数（控制台展示）；② `RAGSettingsController` 系统设置页只读展示档位名；③ `AgentPromptSlot` 七槽位以 `group`（WorkFlow 专属 / Agent 专属 / 通用）+ `effectiveModes` + `inactiveReason` 声明各档位生效性与不生效原因（AGENT_MAIN 为 Agent 专属，WorkFlow 档展示为不生效）。
+4. **AGENT_MAIN 槽位**：无种子记录（schema.md §5.2）、无运行时消费点；`AgentPromptResolver.resolve` 两级覆盖（内置 builtin 档案槽位为基线，激活 active 档案非空值覆盖）后缺失回落空串——该槽位为外部 ReAct 引擎预留，本期不落地引擎。
+5. **窗口 8 施工范围**（车道表归属不变）：agent 域 = 档案/提示词管理八端点（endpoints.md §4）+ 上述展示级接缝类 + `admin/**` + `audit/**`。ReAct 引擎本体 Out of Scope（与 spec 衔接：需求出现时另立 spec，主控先补契约再开窗口）。
+
+> 状态：已冻结 v1.1.2。变更须经主控仲裁后更新版本号并广播全部轨道。

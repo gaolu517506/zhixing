@@ -1,4 +1,4 @@
-# 知行配置契约（config · v1.0.1）
+# 知行配置契约（config · v1.0.2）
 
 > 本契约为知行全部配置的冻结规格：application.yaml 逐 key（含默认值与注释语义）、环境变量清单、依赖坐标总表、各模块资源文件。装配实现以本契约为唯一依据，不得自行发明配置项。
 > 品牌值说明：`rag.*` 键族属对外契约逐字保留；带品牌前缀的顶层开关段统一以 `zhixing` 为前缀段（键结构不变）；供应商清单基线 = 百炼 / SiliconFlow / DeepSeek / 智谱 四家（OpenAI 兼容协议）。
@@ -284,7 +284,7 @@ Milvus 独立段（非 rag 前缀）：`milvus.uri: http://localhost:19530`。
       poll-interval-ms: 200      # 出队轮询间隔（Redis Lua 原子认领）
 ```
 
-**公平限流实现语义**（官方课程文章，实现必须体现）：基于 Redis 信号量 + 有序集合（ZSET）+ Pub/Sub 通知的分布式排队限流——请求先入 ZSET 排队；Lua 脚本（`lua/queue_claim_atomic.lua`）原子判断是否在队头窗口内再出队；信号量控制最大并发数并支持许可自动过期（防死锁）；跨实例通过 Pub/Sub 广播唤醒，本地合并通知避免惊群效应；排队超时自动踢出；全程 SSE 推送排队状态。
+**公平限流实现语义**（官方课程文章，实现必须体现）：基于 Redis 信号量 + 有序集合（ZSET）+ Pub/Sub 通知的分布式排队限流——请求先入 ZSET 排队；Lua 脚本（`lua/queue_claim_atomic.lua`，全文见附录 A）原子判断是否在队头窗口内再出队；信号量控制最大并发数并支持许可自动过期（防死锁）；跨实例通过 Pub/Sub 广播唤醒，本地合并通知避免惊群效应；排队超时自动踢出；全程 SSE 推送排队状态。
 
 ### 6.6 rag.memory（会话记忆）
 
@@ -418,7 +418,7 @@ zhixing:
                      # （@ConditionalOnProperty havingValue=true → 未配置时不装配，生产建议 false）。两处不矛盾。
 ```
 
-说明：`engine.type` 决定编排档位（OrchestrationProperties/OrchestrationMode）。
+说明：`engine.type` 决定编排档位（OrchestrationProperties/OrchestrationMode）；**agent 档位为展示级接缝**（无引擎运行时、聊天链路无档位分支），语义冻结见 structure.md §10（v1.1.2）。
 
 ### 7.2 sa-token
 
@@ -512,4 +512,52 @@ MCP 端点：Streamable HTTP Servlet 注册于 `/mcp`；`serverInfo("zhixing-mcp
 - **首包探测缓冲**（ProbeBufferingCallback 装饰器）：首包探测阶段**缓冲所有事件**，确保模型切换时用户端不会收到半截的脏数据——切换完成后一次性放出已缓冲的正确流。
 - **多模型路由**：候选按 `tiers` 三档（fast/standard/deep）组织优先级，按档位超时（5s/30s/120s）控制切换边界。
 
-> 状态：已冻结 v1.0。变更须经主控仲裁后更新版本号并广播全部轨道。
+
+## 附录 A：`lua/queue_claim_atomic.lua` 全文（v1.0.2 补，交接轮闭环台账 §6 缺口）
+
+> 队列原子认领 Lua 脚本逐字收录；窗口 7 施工时逐字落盘至 `bootstrap/src/main/resources/lua/queue_claim_atomic.lua`，消费点 `rag/service/ratelimit/FairDistributedRateLimiter`（classpath 加载，路径常量见 structure.md §5.2）。与 §6.5 公平限流实现语义配套：队头窗口判定 + 僵尸条目清理 + 原子出队（返回 `{1, score}` 便于必要时按原位次重入队）。
+
+````lua
+-- 当请求位于允许的队头窗口内时，进行出队 claim；同时清理过期僵尸条目
+-- KEYS[1]: 队列 ZSET Key
+-- ARGV[1]: 请求 ID
+-- ARGV[2]: 最大可进入的 rank（可用许可数）
+-- ARGV[3]: entry 存活标记 Key 前缀（Java 侧已 set with TTL，缺失即视为僵尸）
+local queueKey = KEYS[1]
+local requestId = ARGV[1]
+local maxRank = tonumber(ARGV[2])
+local entryPrefix = ARGV[3]
+
+-- 取头部窗口 + 额外 slack：slack 用于在僵尸密集时尽量推进存活条目至 maxRank 之内
+local slack = 16
+local headEntries = redis.call('ZRANGE', queueKey, 0, maxRank + slack - 1)
+
+local liveRank = -1
+local liveCount = 0
+for i = 1, #headEntries do
+    local member = headEntries[i]
+    if redis.call('EXISTS', entryPrefix .. member) == 1 then
+        if member == requestId then
+            liveRank = liveCount
+        end
+        liveCount = liveCount + 1
+    else
+        -- 僵尸（Java 侧 entry 标记已 TTL 过期或被显式删除），从队列移除
+        redis.call('ZREM', queueKey, member)
+    end
+end
+
+-- 不在存活队头窗口内（要么不在队列、要么落在 maxRank 之外）
+if liveRank < 0 or liveRank >= maxRank then return {0} end
+
+-- 获取原始 score（便于必要时按原位次重入队）
+local score = redis.call('ZSCORE', queueKey, requestId)
+
+-- 出队 claim：同步删除 entry 标记，避免后续被自己误判
+redis.call('ZREM', queueKey, requestId)
+redis.call('DEL', entryPrefix .. requestId)
+
+return {1, score}
+````
+
+> 状态：已冻结 v1.0.2。变更须经主控仲裁后更新版本号并广播全部轨道。
