@@ -1,4 +1,4 @@
-# 知行全端点契约（endpoints · v1.0）
+# 知行全端点契约（endpoints · v1.0.2）
 
 > 本契约为知行全部 HTTP 端点的冻结规格：方法 / 路径 / 鉴权 / 入参出参逐字段 / Result 包装例外 / 特殊语义。后端 Controller 实现与前端 service 层均以本契约为唯一依据。
 > 冻结依据：全部 Controller（21 个）+ DTO/VO 类 + 全局异常处理逐字通读；前端 services 层交叉验证。
@@ -178,10 +178,12 @@ sa-token:
 - 路径参数：`id:String`。
 - body：`UserUpdateRequest`：`username`、`password`、`role`、`avatar`（均可选更新）。
 - 出参 `Result<Void>`。
+- **内置 admin 保护（v1.0.2 补行为语义）**：目标为内置管理员（判定字段 `username == "admin"`，非按 ID）时拒绝全部更新动作（含改名/改密/改角色/改头像），返回 `Result{code:"A000001", message:"内置管理员账号，禁止该操作"}`；校验前置，零部分写入。
 
 ### 1.7 DELETE `/users/{id}` — 删除用户（需登录 + **admin 角色**）
 
 - 路径参数：`id:String`。出参 `Result<Void>`。
+- **内置 admin 保护（v1.0.2 同款语义）**：目标为内置管理员时拒绝删除，返回同上结构。
 
 ### 1.8 PUT `/user/password` — 修改当前用户密码（需登录，无角色要求）
 
