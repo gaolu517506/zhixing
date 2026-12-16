@@ -1,4 +1,4 @@
-# 知行框架模块 framework 公开 API 冻结规格（接口先行 · Stub 开发依据 · v1.0）
+# 知行框架模块 framework 公开 API 冻结规格（接口先行 · Stub 开发依据 · v1.0.1）
 
 > 本规格为知行框架模块 `zhixing-framework` 的公开 API 冻结契约。三条下游轨道（infra-ai / 存储与摄取 / 认证与用户）以此为唯一签名依据，所有类名、方法名、参数顺序、泛型、注解逐字冻结，不得增删改名。
 > 冻结依据：框架模块逐字通读（40 个 `src/main/java` 类 + 3 个 `src/test/java` 测试类 + `lua/snowflake_init.lua` 脚本全文 + 模块与父 POM）；依赖版本经 Maven 实证解析。
@@ -1087,4 +1087,14 @@ public class WebAutoConfiguration {
 1. **framework 十大横切关注点**（23 个类的组织逻辑）：三级异常体系 + 统一异常拦截、双维度幂等（表单 `@IdempotentSubmit` / MQ 消费 `@IdempotentConsume`）、Snowflake 分布式 ID（Redis Lua 分配 workerId）、用户上下文与 Trace 上下文跨线程透传（TTL，`NODE_STACK` 深拷贝防并发串挂）、`SseEmitterSender` 线程安全 SSE 封装（AtomicBoolean 只关一次）、统一响应体与错误码规范。业务模块只需引入依赖和加注解，零样板代码。
 2. **设计模式落位**：装饰器/责任链思想体现在异常与幂等切面；模板方法体现在 `MetaObjectHandler` 填充约定；观察者思想体现在事务消息回查接口。各下游轨道实现业务侧模式（策略/注册表/工厂）时与本模块注解、接口协作。
 
-> 状态：已冻结 v1.0。变更须经主控仲裁后更新版本号并广播全部轨道。
+> 状态：已冻结 v1.0.1。变更须经主控仲裁后更新版本号并广播全部轨道。
+
+## 附录 C：编译期实证备注（v1.0.1，签名层预铺时实证）
+
+以下三处为签名层生成时的编译期实证，窗口 1 填实现时直接采用，避免重复踩坑：
+
+1. `ApplicationContextAware` 实际位于 `org.springframework.context` 包（非 aop 包）。
+2. rocketmq-spring 2.3.5 的 `RocketMQLocalTransactionListener#checkLocalTransaction` 参数 `Message` 为 **`org.springframework.messaging.Message`**（Spring 消息抽象，非 rocketmq client Message；payload 经 header 取出后强转 `MessageWrapper<?>`，与 §8.4 注释一致）。
+3. TTL 2.14.5 的 `TransmittableThreadLocal` 构造可传 `TtlCopier`，`copy(...)` 覆写**必须用 public**（实现自 `TtlCopier` 接口方法）。
+4. Hutool `DigestUtil` 位于 `cn.hutool.crypto.digest.DigestUtil`（core 包无此类）。
+5. 构建环境：**JDK 17 或 21 可用，禁用 JDK 23**（23 会禁用 classpath 隐式注解处理导致 Lombok 失效）；构建入口统一 `./mvnw`。
