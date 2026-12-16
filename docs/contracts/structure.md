@@ -20,7 +20,7 @@
 
 - groupId `com.zhixing`，artifactId `zhixing`，version `0.0.1-SNAPSHOT`，packaging `pom`，name `zhixing-ai`
 - 描述：RAG 综合智能体——基于 Spring Boot 的智能文档处理与检索系统，集成向量数据库，具备智能问答、知识库、会话记忆、深度思考等能力
-- `<modules>`：`bootstrap`、`framework`、`infra-ai`、`mcp-server`（目标目录名同名：zhixing-bootstrap 等）
+- `<modules>`：`bootstrap`、`framework`、`infra-ai`、`mcp-server`。**命名裁决（v1.1）**：物理目录名与 artifactId 一律为**短名**（`bootstrap` / `framework` / `infra-ai` / `mcp-server`）；`zhixing-*` 仅作 `<name>` 显示名与逻辑模块称谓（Maven `-pl` 参数用短名，如 `-pl framework`）。
 - 根级 `<properties>`（全部子模块继承）：
 
 | 属性 | 值 |
@@ -122,6 +122,24 @@ spring-boot-starter-web；io.milvus:milvus-sdk-java；co.elastic.clients:elastic
 ## 3. 各模块完整包树（每个 Java 包及类名清单）
 
 以下根包统一为 `com.zhixing`（源码根 `src/main/java/com/zhixing`）。
+
+### 3.0 车道映射表（v1.1 增，主控仲裁；各窗口「只动本轨包」的机检依据）
+
+bootstrap 内部包树按业务域组织，与轨道并非一一对应，以下为**权威归属裁决**（含跨包例外；未列出的 rag/ 包默认归窗口 7）：
+
+| 窗口/轨道 | 拥有的包（含跨包例外） |
+|---|---|
+| 窗口 1 framework | `zhixing-framework` 全模块（物理目录 `framework/`） |
+| 窗口 2 infra-ai | `zhixing-infra-ai` 全模块（物理目录 `infra-ai/`） |
+| 窗口 3 mcp-server | `zhixing-mcp-server` 全模块（物理目录 `mcp-server/`） |
+| 窗口 4 存储与摄取 | `knowledge/**`、`ingestion/**`（含 `ingestion/service/IntentTreeService(Impl)`）、`core/**`、`rag/core/{vector,keyword,storage}`（**跨包例外**，schema.md §4 同款裁决）、`rag/controller/{IntentTreeController, QueryTermMappingController}`、`rag/dao` 中 `IntentNodeDO/QueryTermMappingDO(+Mapper)`、`rag/service/QueryTermMappingAdminService(Impl)`、`rag/config` 中存储/向量/关键词相关（MilvusConfig、EsClientConfig、StorageClientConfig、StorageInitializer、VectorSpaceInitializer、RagStorageProperties、KeywordProperties、GraphSyncVectorStorePostProcessor、KeywordSyncVectorStorePostProcessor、GraphProperties、KeywordProperties）+ **集成地基**：`ZhixingApplication`、`application.yaml`、`META-INF/spring.factories`、`lua/queue_claim_atomic.lua`（文件由主控补全文，见台账 §6） |
+| 窗口 5 认证与用户 | `user/**` + **跨包例外**：`rag/config/{DemoModeInterceptor, DemoModeProperties, WebConfig}`（三段拦截器链装配） |
+| 独立仓库 | 前端 `zhixing-web`（窗口 6/9） |
+| 窗口 7 RAG 主链路 | `rag/**` 其余全部（controller 除窗口 4 的两个、core 除窗口 4 三子包、service 运行时、dao 其余、config 其余、aop/constant/dto/enums/eval/mq/trace/util）+ `RagTraceController` 全套 trace 链 |
+| 窗口 8 Agent+admin | `admin/**`、`audit/**` + **跨包例外**：`rag/config/{OrchestrationMode, OrchestrationProperties}` + `rag/controller/AgentProfileController` + `rag/service/AgentProfileAdminService(Impl)`、`rag/core/prompt` 与 `rag/dao` 的 AgentProfile*/AgentPrompt*（agent 域配套） |
+| 窗口 9 | 前端联调（窗口 6 同仓库，联调段） |
+
+> 车道冲突裁决原则：跨包类「谁消费语义归谁」不成立时，按「管理配置端点归数据轨（窗口 4）、运行时消费归主链路轨（窗口 7）、认证装配归认证轨（窗口 5）、agent 域归窗口 8」划分；新增认领必须先经主控仲裁改本表。
 
 ### 3.1 zhixing-bootstrap（主应用：业务 + 装配 + 启动）
 
@@ -756,7 +774,20 @@ public class ZhixingApplication { ... }
 - `@MapperScan` 共 5 个 mapper 包路径：`com.zhixing.rag.dao.mapper`、`com.zhixing.ingestion.dao.mapper`、`com.zhixing.knowledge.dao.mapper`、`com.zhixing.user.dao.mapper`、`com.zhixing.audit.dao.mapper`（并行开发契约，不得改动）
 - 工具服务启动类 `com.zhixing.mcp.McpServerApplication`：仅 `@SpringBootApplication`
 
-## 5. zhixing-bootstrap 资源文件清单（`src/main/resources`）
+## 5. 资源文件清单
+
+### 5.1 仓库根 `resources/`（模块外共享资源）
+
+```
+resources/
+├── format/copyright.txt        ← spotless 许可证头（见 §2.1）
+└── database/                   ← 数据库脚本（v1.1 明确落位：仓库根，非 bootstrap/src；schema.md §1 执行规则的相对根）
+    ├── schema_pg.sql
+    ├── init_data_pg.sql
+    └── upgrades/v1.1.0/（9 个增量脚本）
+```
+
+### 5.2 zhixing-bootstrap 资源文件清单（`src/main/resources`）
 
 ```
 application.yaml                                          ← 主配置（见 config.md）

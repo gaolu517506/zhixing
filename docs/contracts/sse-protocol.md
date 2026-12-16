@@ -1,4 +1,4 @@
-# 知行 SSE 流式协议契约（sse-protocol · v1.0）
+# 知行 SSE 流式协议契约（sse-protocol · v1.0.1）
 
 > 本契约为知行流式问答端点 `GET /api/zhixing/rag/v3/chat` 的事件协议冻结规格：请求定义、事件类型全集、载荷逐字段、事件顺序状态机、终态规则、前端消费约定。后端发送实现与前端解析实现均以本契约为准。
 > 冻结依据：后端发送代码（SSEEventType 枚举 + 全部 sendEvent 调用点）为准、前端解析代码（useStreamResponse.ts + chatStore.ts）交叉验证。
@@ -58,7 +58,7 @@
 
 **分片规则（增量格式，重要）**：
 - 深度思考内容走 `type:"think"`（`onThinking` 回调），正文走 `type:"response"`（`onContent` 回调）。
-- 每个回调收到的 chunk 按**码点安全**方式再切分为 ≤ `messageChunkSize` 个 Unicode 码点的片段，逐片独立发送 message 事件（避免多字节字符被截断）；默认切片 5，配置 `ai.model.stream.message-chunk-size`（取值下限 1）。
+- 每个回调收到的 chunk 按**码点安全**方式再切分为 ≤ `messageChunkSize` 个 Unicode 码点的片段，逐片独立发送 message 事件（避免多字节字符被截断）；配置键 `ai.stream.message-chunk-size`（v1.0.1 实证仲裁：config.md §5.3 为权威出处，yaml 契约值 **1**；实现代码在未配置时兜底 5，取值下限 1——两处默认值不同是契约现实，实现以 config 键为准）。
 - 前端消费：`type==="think"` 追加到思考区并开始计时（thinkingStartAt）；`type==="response"` 追加到正文并终止思考计时（思考时长前端本地计算，服务端另行持久化计算值）。同一事件在 onMessage 与 onThinking 双通道都会进入（think 型先 onThinking 后 onMessage），store 内以 type 过滤防重复。
 
 ### 3.3 `finish` / `cancel` — `com.zhixing.rag.dto.CompletionPayload`

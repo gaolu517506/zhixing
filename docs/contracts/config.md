@@ -1,4 +1,4 @@
-# 知行配置契约（config · v1.0）
+# 知行配置契约（config · v1.0.1）
 
 > 本契约为知行全部配置的冻结规格：application.yaml 逐 key（含默认值与注释语义）、环境变量清单、依赖坐标总表、各模块资源文件。装配实现以本契约为唯一依据，不得自行发明配置项。
 > 品牌值说明：`rag.*` 键族属对外契约逐字保留；带品牌前缀的顶层开关段统一以 `zhixing` 为前缀段（键结构不变）；供应商清单基线 = 百炼 / SiliconFlow / DeepSeek / 智谱 四家（OpenAI 兼容协议）。
@@ -413,7 +413,9 @@ zhixing:
     type: workflow   # 执行架构档位：workflow（v1 编排管线）/ agent（v2 ReAct 架构，RAG 管线降级为主 Agent 的一个 Tool）
   demo-mode: false   # 演示模式（DemoModeInterceptor + DemoModeProperties）
   eval:
-    enabled: true    # 评测端点开关（rag.eval.EvalController/EvalProperties）
+    enabled: true    # 评测端点开关（rag.eval.EvalController/EvalProperties）。
+                     # 消歧（v1.0.1）：yaml 此处为「开发态示例值」；装配语义由 endpoints.md §0.9 冻结
+                     # （@ConditionalOnProperty havingValue=true → 未配置时不装配，生产建议 false）。两处不矛盾。
 ```
 
 说明：`engine.type` 决定编排档位（OrchestrationProperties/OrchestrationMode）。
