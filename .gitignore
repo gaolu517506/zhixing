@@ -1,0 +1,33 @@
+# 构建产物
+target/
+*.class
+
+# 前端
+node_modules/
+dist/
+*.tsbuildinfo
+
+# 环境变量（API Key 不入库）
+.env
+
+# 设计文档/笔记（决策：2026-10-14，本地维护不入库）
+/docs/*
+# 例外：contracts 是多会话并行重建的唯一事实源，必须入库与留痕（决策：2026-12-16）
+!/docs/contracts/
+
+# 运行期本地数据
+data/
+logs/
+
+# AI 工具插件工作目录
+.v2c/
+.video_agent/
+.mimosa/
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# OS
+.DS_Store
