@@ -47,8 +47,8 @@ class IdempotentSubmitAspectTest {
         Method calcArgsMD5 = IdempotentSubmitAspect.class.getDeclaredMethod("calcArgsMD5", ProceedingJoinPoint.class);
         calcArgsMD5.setAccessible(true);
 
-        byte[] firstContent = "first-upload-body".getBytes();
-        byte[] secondContent = "second-upload-body-with-same-length!".getBytes();
+        byte[] firstContent = "AAAAAAAAAAAAAAAAA".getBytes();
+        byte[] secondContent = "BBBBBBBBBBBBBBBBB".getBytes();
         assertEquals(firstContent.length, secondContent.length);
         MockMultipartFile first = new MockMultipartFile("file", "a.txt", "text/plain", firstContent);
         MockMultipartFile sameMetadataDifferentContent = new MockMultipartFile("file", "a.txt", "text/plain", secondContent);

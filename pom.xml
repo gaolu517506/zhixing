@@ -39,6 +39,13 @@
         <bizlog-sdk.version>3.0.6</bizlog-sdk.version>
         <javax-validation-api.version>2.0.1.Final</javax-validation-api.version>
         <spotless-maven-plugin.version>2.22.1</spotless-maven-plugin.version>
+        <!-- surefire 必须钉 3.x：@{argLine} 延迟替换语法需 surefire 2.17+，未钉版本时 Maven 内置默认 2.12.4
+             会把字面量 @{argLine} 传给测试 JVM（被当作 @argfile）直接崩溃 -->
+        <maven-surefire-plugin.version>3.5.4</maven-surefire-plugin.version>
+        <!-- compiler 必须钉 3.6.1+：Maven 3.8.5 内置默认 3.1 不认识 <parameters> 配置项（静默忽略），
+             Spring 6 参数名解析只认 MethodParameters 属性（LocalVariableTable 已不再读取），
+             不钉版本则 @IdempotentConsume 等基于 #参数名 SpEL 的键全部解析为 null -->
+        <maven-compiler-plugin.version>3.13.0</maven-compiler-plugin.version>
         <!-- surefire 的 @{argLine} 需要该属性存在（通常由 jacoco 定义）；未接入 jacoco 时给出空默认值 -->
         <argLine/>
     </properties>
@@ -205,6 +212,7 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>
+                <version>${maven-compiler-plugin.version}</version>
                 <configuration>
                     <source>${java.version}</source>
                     <target>${java.version}</target>
@@ -226,6 +234,7 @@
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-surefire-plugin</artifactId>
+                <version>${maven-surefire-plugin.version}</version>
                 <configuration>
                     <argLine>@{argLine} -javaagent:${org.mockito:mockito-core:jar}</argLine>
                 </configuration>
