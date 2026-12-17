@@ -16,27 +16,38 @@
 
 package com.zhixing.framework.idempotent;
 
+import java.lang.reflect.Method;
 import java.lang.reflect.Type;
+import java.nio.charset.StandardCharsets;
 
+import cn.hutool.crypto.digest.DigestUtil;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonSerializationContext;
 import com.google.gson.JsonSerializer;
+import com.zhixing.framework.context.UserContext;
+import com.zhixing.framework.exception.ClientException;
 
 import org.aspectj.lang.ProceedingJoinPoint;
 import org.aspectj.lang.annotation.Around;
 import org.aspectj.lang.annotation.Aspect;
+import org.aspectj.lang.reflect.MethodSignature;
+import org.redisson.api.RLock;
 import org.redisson.api.RedissonClient;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
+import org.springframework.util.StringUtils;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 import org.springframework.web.multipart.MultipartFile;
 
 import lombok.RequiredArgsConstructor;
 
 /**
- * 表单防重切面（签名层骨架，行为实现待 framework 轨道补全）。
+ * 表单防重切面：注解指定 SpEL key 优先，默认按 请求路径 + 当前用户 + 参数 MD5 兜底；
+ * Redisson tryLock 抢锁失败抛 {@link ClientException} 拒绝重复提交，evalEnabled 打开时整体短路。
  */
 @Aspect
 @Component
@@ -64,26 +75,52 @@ public final class IdempotentSubmitAspect {
 
     @Around("@annotation(com.zhixing.framework.idempotent.IdempotentSubmit)")
     public Object idempotentSubmit(ProceedingJoinPoint joinPoint) throws Throwable {
-        throw new UnsupportedOperationException("待 framework 轨道实现");
+        if (evalEnabled) {
+            return joinPoint.proceed();
+        }
+        IdempotentSubmit idempotentSubmit = getIdempotentSubmitAnnotation(joinPoint);
+        String lockKey = buildLockKey(joinPoint, idempotentSubmit);
+        RLock lock = redissonClient.getLock(lockKey);
+        if (!lock.tryLock()) {
+            throw new ClientException(idempotentSubmit.message());
+        }
+        try {
+            return joinPoint.proceed();
+        } finally {
+            lock.unlock();
+        }
     }
 
     public static IdempotentSubmit getIdempotentSubmitAnnotation(ProceedingJoinPoint joinPoint) throws NoSuchMethodException {
-        throw new UnsupportedOperationException("待 framework 轨道实现");
+        Method method = ((MethodSignature) joinPoint.getSignature()).getMethod();
+        IdempotentSubmit idempotentSubmit = method.getAnnotation(IdempotentSubmit.class);
+        if (idempotentSubmit == null) {
+            throw new NoSuchMethodException("IdempotentSubmit annotation not found on method: " + method.getName());
+        }
+        return idempotentSubmit;
     }
 
     private String getServletPath() {
-        throw new UnsupportedOperationException("待 framework 轨道实现");
+        ServletRequestAttributes requestAttributes = (ServletRequestAttributes) RequestContextHolder.getRequestAttributes();
+        return requestAttributes.getRequest().getServletPath();
     }
 
     private String getCurrentUserId() {
-        throw new UnsupportedOperationException("待 framework 轨道实现");
+        return UserContext.getUserId();
     }
 
     private String calcArgsMD5(ProceedingJoinPoint joinPoint) {
-        throw new UnsupportedOperationException("待 framework 轨道实现");
+        return DigestUtil.md5Hex(gson.toJson(joinPoint.getArgs()).getBytes(StandardCharsets.UTF_8));
     }
 
     private String buildLockKey(ProceedingJoinPoint joinPoint, IdempotentSubmit idempotentSubmit) {
-        throw new UnsupportedOperationException("待 framework 轨道实现");
+        String spelKey = idempotentSubmit.key();
+        if (StringUtils.hasText(spelKey)) {
+            Method method = ((MethodSignature) joinPoint.getSignature()).getMethod();
+            Object spelKeyValue = SpELUtil.parseKey(spelKey, method, joinPoint.getArgs());
+            return String.format("idempotent-submit:key:%s", spelKeyValue);
+        }
+        return String.format("idempotent-submit:path:%s:currentUserId:%s:md5:%s",
+                getServletPath(), getCurrentUserId(), calcArgsMD5(joinPoint));
     }
 }
