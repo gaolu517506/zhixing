@@ -16,24 +16,26 @@
 
 package com.zhixing.framework.distributedid;
 
+import cn.hutool.core.util.IdUtil;
+
 import com.baomidou.mybatisplus.core.incrementer.IdentifierGenerator;
 
 import org.springframework.stereotype.Component;
 
 /**
- * MyBatis-Plus 自定义 ID 生成器（签名层骨架，行为实现待 framework 轨道补全）：
- * 以 Hutool 全局 Snowflake 替换 MyBatis-Plus 默认 ID 策略。
+ * MyBatis-Plus 自定义 ID 生成器：
+ * 以 Hutool 全局 Snowflake（单例容器实例）替换 MyBatis-Plus 默认 ID 策略。
  */
 @Component
 public class CustomIdentifierGenerator implements IdentifierGenerator {
 
     @Override
     public Number nextId(Object entity) {
-        throw new UnsupportedOperationException("待 framework 轨道实现");
+        return IdUtil.getSnowflakeNextId();
     }
 
     @Override
     public String nextUUID(Object entity) {
-        throw new UnsupportedOperationException("待 framework 轨道实现");
+        return IdUtil.getSnowflakeNextIdStr();
     }
 }
