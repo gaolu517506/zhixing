@@ -16,6 +16,8 @@
 
 package com.zhixing.framework.mq.producer;
 
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -50,7 +52,8 @@ import static org.mockito.Mockito.when;
  * RocketMQProducerAdapter 契约断言（附录 A）：
  * sendInTransaction 发送失败或 sendStatus != SEND_OK 后，
  * executeLocalTransaction 返回 ROLLBACK 且本地事务回调未执行。
- * 另附 COMMIT 对照与 checkLocalTransaction 三态委派断言。
+ * 另附 COMMIT 对照、checkLocalTransaction 三态委派断言，
+ * 及 §8.4 v1.0.2 回查载荷双路径断言（MessageWrapper 对象直用 / JSON 字节反序列化，损坏载荷落 UNKNOWN）。
  */
 class RocketMQProducerAdapterTest {
 
@@ -150,6 +153,59 @@ class RocketMQProducerAdapterTest {
             throw new IllegalStateException("db down");
         });
         assertThat(listener.checkLocalTransaction(checkMessage("error-topic")))
+            .isEqualTo(RocketMQLocalTransactionState.UNKNOWN);
+    }
+
+    /** 契约 §8.4 v1.0.2：真实回查链路 payload 为 JSON 字节（byte[]）——经反序列化解析为 MessageWrapper 后委派 checker。 */
+    @Test
+    void checkLocalTransactionShouldResolveJsonBytesPayload() {
+        DelegatingTransactionListener listener = new DelegatingTransactionListener();
+        AtomicReference<Object> seen = new AtomicReference<>();
+        listener.registerChecker("bytes-topic", wrapper -> {
+            seen.set(wrapper);
+            return true;
+        });
+
+        byte[] json = "{\"keys\":\"order-9\",\"body\":{\"docId\":\"d-1\"}}"
+            .getBytes(StandardCharsets.UTF_8);
+        Message<?> brokerMessage = MessageBuilder
+            .withPayload(json)
+            .setHeader(DelegatingTransactionListener.HEADER_TOPIC, "bytes-topic")
+            .build();
+
+        assertThat(listener.checkLocalTransaction(brokerMessage))
+            .isEqualTo(RocketMQLocalTransactionState.COMMIT);
+        MessageWrapper<?> resolved = (MessageWrapper<?>) seen.get();
+        assertThat(resolved.getKeys()).isEqualTo("order-9");
+        // 回查链路 body 为 JSON 泛型对象（Map），非原业务类型——checker 须按此消费
+        assertThat(resolved.getBody()).isInstanceOf(Map.class);
+        assertThat((Map<Object, Object>) resolved.getBody()).containsEntry("docId", "d-1");
+    }
+
+    /** 契约 §8.4 v1.0.2：载荷不可解析（损坏 JSON）→ UNKNOWN（broker 再次回查），不误判 COMMIT/ROLLBACK。 */
+    @Test
+    void checkLocalTransactionShouldFallbackToUnknownOnUnresolvablePayload() {
+        DelegatingTransactionListener listener = new DelegatingTransactionListener();
+        AtomicInteger checkerInvocations = new AtomicInteger();
+        listener.registerChecker("corrupt-topic", wrapper -> {
+            checkerInvocations.incrementAndGet();
+            return true;
+        });
+
+        Message<?> corrupt = MessageBuilder
+            .withPayload("not-json".getBytes(StandardCharsets.UTF_8))
+            .setHeader(DelegatingTransactionListener.HEADER_TOPIC, "corrupt-topic")
+            .build();
+
+        assertThat(listener.checkLocalTransaction(corrupt))
+            .isEqualTo(RocketMQLocalTransactionState.UNKNOWN);
+        assertThat(checkerInvocations.get()).isZero();
+
+        Message<?> unsupported = MessageBuilder
+            .withPayload(42)
+            .setHeader(DelegatingTransactionListener.HEADER_TOPIC, "corrupt-topic")
+            .build();
+        assertThat(listener.checkLocalTransaction(unsupported))
             .isEqualTo(RocketMQLocalTransactionState.UNKNOWN);
     }
 

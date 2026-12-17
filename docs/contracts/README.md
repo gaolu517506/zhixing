@@ -12,7 +12,7 @@
 | 2 | [schema.md](./schema.md) | 2177 | 24 张表 DDL 逐字（含 HNSW/GIN/唯一约束/全部注释）、执行顺序规则、实体映射约定（雪花 ASSIGN_ID/逻辑删除/TypeHandler/autoResultMap）、向量表 JdbcTemplate 直写约定（?::vector/L2 归一化/hnsw 调参）、种子数据（admin+内置智能体+6 条提示词槽位）、9 个增量脚本、附录 A 六条种子提示词 `$prompt$` 全文 | 存储与摄取、认证、RAG 主链路 |
 | 3 | [endpoints.md](./endpoints.md) | 617 | 全部 HTTP 端点逐字段规格：统一 Result 协议与 7 类 Result 例外、错误码与全局异常翻译表、鉴权拦截器链与白名单、demo 模式语义、幂等注解使用点、分页形态、12 个业务域全部端点（方法/路径/入参/出参/鉴权） | 全部后端、前端 |
 | 4 | [sse-protocol.md](./sse-protocol.md) | 205 | 流式问答事件协议：请求定义与幂等、6 事件全集与逐字段载荷、5 种事件顺序状态机（正常/引导/取消/限流拒绝/demo 拒绝）+ 错误流、终态规则表、前端解析器/重试/取消约定、9 条施工验收要点 | RAG 主链路、前端 |
-| 5 | [framework-api.md](./framework-api.md) | 1090 | framework 模块全部 40 个公开类/接口/注解/枚举的逐字签名（Result/错误码全集 15 条/异常家族/UserContext/双幂等切面行为契约/雪花 Lua 全文/RocketMQ 事务消息/Trace 三 TTL/SseEmitterSender）、依赖坐标、测试资产断言 | infra-ai、存储与摄取、认证（接口先行 stub 依据） |
+| 5 | [framework-api.md](./framework-api.md) | 1107 | framework 模块全部 40 个公开类/接口/注解/枚举的逐字签名（Result/错误码全集 15 条/异常家族/UserContext/双幂等切面行为契约/雪花 Lua 全文/RocketMQ 事务消息含回查载荷双路径 v1.0.2/Trace 三 TTL/SseEmitterSender）、依赖坐标、测试资产断言 | infra-ai、存储与摄取、认证（接口先行 stub 依据） |
 | 6 | [config.md](./config.md) | 563 | application.yaml 全部 key 与默认值（ai.* 供应商/三档 tiers/embedding 1536 维/rag.* 检索漏斗四通道/公平限流/记忆/信号量/调度/MCP）、sa-token、环境变量 11 项、依赖坐标总表、mcp-server 配置、模型路由三态熔断与首包缓冲语义、附录 A queue_claim_atomic.lua 全文 | 全部 |
 | 7 | [prompt-templates.md](./prompt-templates.md) | 509 | 附录契约：bootstrap 九个 `.st` 提示词模板逐字全文（加载机制 PromptTemplateLoader、逐消费类映射、`data-zhixing-doc-id` 代码-模板耦合点） | RAG 主链路 |
 
@@ -30,12 +30,13 @@ prompt-templates.md（.st 模板逐字全文）←─ structure.md §5.2 资源�
   DB t_agent_prompt 槽位（schema.md 附录 A）是控制台可管理的回答人设提示词（AgentPromptResolver 解析）。
 ```
 
-## 有意偏差白名单（全工程仅四处，新增须主控仲裁登记）
+## 有意偏差白名单（全工程仅五处，新增须主控仲裁登记）
 
 1. **命名空间**：`com.zhixing` / `/api/zhixing` / 审计 tenant `zhixing` / 桶与索引 `zhixing-*`
 2. **密码存储**：BCrypt 哈希（种子 admin 的 password 列存哈希值，登录链路全哈希校验）
 3. **保留 CI 门禁**
 4. **供应商基线**：BaiLian / SiliconFlow / DeepSeek / 智谱 四家（OpenAI 兼容协议）
+5. **MQ 事务回查载荷反序列化兜底**（2026-12-17 仲裁，FW-2 R2 裁决）：参考实现 `checkLocalTransaction` 对 payload 直接强转 `MessageWrapper`——rocketmq-spring 2.3.5 真实回查链路 payload 为 JSON 字节，强转必败、回查永远 UNKNOWN 直至 broker 丢弃半消息（数据丢失路径）。知行增加 `byte[] → Gson 反序列化` 兜底（UNKNOWN 保留为最后防线），契约见 framework-api.md §8.4（v1.0.2）；回查链路 body 语义为 JSON 泛型对象，checker 实现者见 §8.3 备注
 
 ## 零关键词校验命令
 

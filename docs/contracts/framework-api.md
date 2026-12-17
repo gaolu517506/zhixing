@@ -1,4 +1,4 @@
-# 知行框架模块 framework 公开 API 冻结规格（接口先行 · Stub 开发依据 · v1.0.1）
+# 知行框架模块 framework 公开 API 冻结规格（接口先行 · Stub 开发依据 · v1.0.2）
 
 > 本规格为知行框架模块 `zhixing-framework` 的公开 API 冻结契约。三条下游轨道（infra-ai / 存储与摄取 / 认证与用户）以此为唯一签名依据，所有类名、方法名、参数顺序、泛型、注解逐字冻结，不得增删改名。
 > 冻结依据：框架模块逐字通读（40 个 `src/main/java` 类 + 3 个 `src/test/java` 测试类 + `lua/snowflake_init.lua` 脚本全文 + 模块与父 POM）；依赖版本经 Maven 实证解析。
@@ -712,7 +712,9 @@ package com.zhixing.framework.mq.producer;
 public interface TransactionChecker {
 
     boolean check(MessageWrapper<?> message);
-    // true = 本地事务已提交（消息投递），false = 已回滚（消息丢弃）；实现必须基于消息内容查 DB，不可依赖内存态
+    // true = 本地事务已提交（消息投递），false = 已回滚（消息丢弃）；实现必须基于消息内容查 DB，不可依赖内存态。
+    // v1.0.2 备注（回查链路 body 语义，checker 实现者必读）：真实回查链路的 body 为 JSON 泛型对象
+    // （Map/JsonObject，非原业务类型）——实现按 keys/字段名消费，不得强转回原业务类型
 }
 ```
 
@@ -747,8 +749,13 @@ public class DelegatingTransactionListener implements RocketMQLocalTransactionLi
 
     @Override
     public RocketMQLocalTransactionState checkLocalTransaction(Message message);
-    // 按 HEADER_TOPIC 取 checker；缺失 → ROLLBACK；payload 强转 MessageWrapper<?> 后 checker.check，
-    // true → COMMIT / false → ROLLBACK；checker 抛异常 → UNKNOWN
+    // 按 HEADER_TOPIC 取 checker；缺失 → ROLLBACK；payload 解析为 MessageWrapper<?> 后 checker.check，
+    // true → COMMIT / false → ROLLBACK；解析或 checker 异常 → UNKNOWN。
+    // 载荷解析（v1.0.2 修，有意偏差第 5 处——参考实现此处为直接强转，真实回查链路必 ClassCastException，
+    // 回查将永远 UNKNOWN 直至 broker 丢弃半消息）：payload 为 MessageWrapper（进程内/单测路径）直接用；
+    // 为 byte[]（真实回查路径——rocketmq-spring 2.3.5 回查链路经 convertToSpringMessage 还原的 payload
+    // 为消息体 JSON 字节）经 Gson 反序列化为 MessageWrapper<?>（body 为 JSON 泛型对象，见 §8.3 备注）；
+    // 两者皆否或反序列化失败 → UNKNOWN
 }
 ```
 
