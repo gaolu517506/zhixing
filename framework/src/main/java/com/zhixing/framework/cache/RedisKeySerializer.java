@@ -16,6 +16,8 @@
 
 package com.zhixing.framework.cache;
 
+import java.nio.charset.StandardCharsets;
+
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.data.redis.serializer.RedisSerializer;
@@ -25,8 +27,9 @@ import org.springframework.stereotype.Component;
 import lombok.RequiredArgsConstructor;
 
 /**
- * Redis Key 序列化器（签名层骨架，行为实现待 framework 轨道补全）：
- * 前缀在序列化方向追加，反序列化不做前缀剥离。
+ * Redis Key 序列化器：前缀在序列化方向追加（平台默认字符集），
+ * 反序列化按 UTF-8 还原、不做前缀剥离。
+ * 装配条件：配置属性 framework.cache.redis.prefix 存在时该组件才生效。
  */
 @RequiredArgsConstructor
 @Component
@@ -38,11 +41,11 @@ public class RedisKeySerializer implements RedisSerializer<String> {
 
     @Override
     public byte[] serialize(String key) throws SerializationException {
-        throw new UnsupportedOperationException("待 framework 轨道实现");
+        return (keyPrefix + key).getBytes();
     }
 
     @Override
     public String deserialize(byte[] bytes) throws SerializationException {
-        throw new UnsupportedOperationException("待 framework 轨道实现");
+        return new String(bytes, StandardCharsets.UTF_8);
     }
 }
