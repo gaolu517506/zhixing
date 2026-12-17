@@ -44,6 +44,18 @@ public class BaiLianChatClient extends AbstractOpenAIStyleChatClient {
         this.modelName = model;
     }
 
+    /**
+     * @param httpClient 外部注入的共享 HTTP 客户端（测试打桩 / 路由层统一连接池治理）
+     */
+    public BaiLianChatClient(String baseUrl, String apiKey, String model, okhttp3.OkHttpClient httpClient) {
+        this(baseUrl, apiKey, DEFAULT_CHAT_PATH, model, httpClient);
+    }
+
+    public BaiLianChatClient(String baseUrl, String apiKey, String chatPath, String model, okhttp3.OkHttpClient httpClient) {
+        super(baseUrl, apiKey, chatPath, httpClient);
+        this.modelName = model;
+    }
+
     @Override
     public String provider() {
         return PROVIDER;
@@ -52,5 +64,17 @@ public class BaiLianChatClient extends AbstractOpenAIStyleChatClient {
     @Override
     public String model() {
         return modelName;
+    }
+
+    /**
+     * 百炼差异：qwen3 系深度思考开关经 {@code enable_thinking} 请求字段下发
+     * （compatible-mode 默认关闭，显式 true 后思考增量经 reasoning_content 流式下发）。
+     */
+    @Override
+    protected void customizePayload(com.google.gson.JsonObject payload,
+            com.zhixing.framework.convention.ChatRequest request) {
+        if (Boolean.TRUE.equals(request.getThinking())) {
+            payload.addProperty("enable_thinking", true);
+        }
     }
 }

@@ -19,6 +19,9 @@ package com.zhixing.infra.chat;
 /**
  * DeepSeek 对话客户端：标准 OpenAI 兼容端点。
  * deepseek-reasoner 深度思考增量经 reasoning_content 字段下发，解析器已覆盖。
+ *
+ * <p>无私有差异钩子：深度思考为模型级路由（deepseek-chat / deepseek-reasoner 两个候选模型，
+ * reasoner 自动深思），无请求体开关参数——{@code thinking} 占坑字段在此供应商不下发，模型选择即开关。</p>
  */
 public class DeepSeekChatClient extends AbstractOpenAIStyleChatClient {
 
@@ -41,6 +44,18 @@ public class DeepSeekChatClient extends AbstractOpenAIStyleChatClient {
 
     public DeepSeekChatClient(String baseUrl, String apiKey, String chatPath, String model) {
         super(baseUrl, apiKey, chatPath);
+        this.modelName = model;
+    }
+
+    /**
+     * @param httpClient 外部注入的共享 HTTP 客户端（测试打桩 / 路由层统一连接池治理）
+     */
+    public DeepSeekChatClient(String baseUrl, String apiKey, String model, okhttp3.OkHttpClient httpClient) {
+        this(baseUrl, apiKey, DEFAULT_CHAT_PATH, model, httpClient);
+    }
+
+    public DeepSeekChatClient(String baseUrl, String apiKey, String chatPath, String model, okhttp3.OkHttpClient httpClient) {
+        super(baseUrl, apiKey, chatPath, httpClient);
         this.modelName = model;
     }
 

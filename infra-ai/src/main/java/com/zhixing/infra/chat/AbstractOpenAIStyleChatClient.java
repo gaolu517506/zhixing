@@ -162,7 +162,7 @@ public abstract class AbstractOpenAIStyleChatClient implements ChatClient {
             while (!handle.isCancelled() && (line = source.readUtf8Line()) != null) {
                 OpenAIStyleSseParser.Chunk chunk = OpenAIStyleSseParser.parseLine(line);
                 if (chunk.isDone()) {
-                    return; // 正常读到终止标记：出循环走收尾规则①
+                    break; // 终止标记：break 出读循环，与 EOF 同走统一收尾判定（规则①）
                 }
                 if (!chunk.isEmpty()) {
                     callback.onChunk(chunk);

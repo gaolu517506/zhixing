@@ -44,6 +44,18 @@ public class ZhipuChatClient extends AbstractOpenAIStyleChatClient {
         this.modelName = model;
     }
 
+    /**
+     * @param httpClient 外部注入的共享 HTTP 客户端（测试打桩 / 路由层统一连接池治理）
+     */
+    public ZhipuChatClient(String baseUrl, String apiKey, String model, okhttp3.OkHttpClient httpClient) {
+        this(baseUrl, apiKey, DEFAULT_CHAT_PATH, model, httpClient);
+    }
+
+    public ZhipuChatClient(String baseUrl, String apiKey, String chatPath, String model, okhttp3.OkHttpClient httpClient) {
+        super(baseUrl, apiKey, chatPath, httpClient);
+        this.modelName = model;
+    }
+
     @Override
     public String provider() {
         return PROVIDER;
@@ -52,5 +64,20 @@ public class ZhipuChatClient extends AbstractOpenAIStyleChatClient {
     @Override
     public String model() {
         return modelName;
+    }
+
+    /**
+     * 智谱差异：思考开关经 {@code thinking: {"type": enabled|disabled}} 请求对象下发
+     * （glm-4.x 语义，Boolean 显式 true/false 均映射，null 不下发走供应商默认）。
+     */
+    @Override
+    protected void customizePayload(com.google.gson.JsonObject payload,
+            com.zhixing.framework.convention.ChatRequest request) {
+        Boolean thinking = request.getThinking();
+        if (thinking != null) {
+            com.google.gson.JsonObject thinkingNode = new com.google.gson.JsonObject();
+            thinkingNode.addProperty("type", thinking ? "enabled" : "disabled");
+            payload.add("thinking", thinkingNode);
+        }
     }
 }

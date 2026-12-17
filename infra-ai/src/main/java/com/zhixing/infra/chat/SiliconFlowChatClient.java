@@ -43,6 +43,18 @@ public class SiliconFlowChatClient extends AbstractOpenAIStyleChatClient {
         this.modelName = model;
     }
 
+    /**
+     * @param httpClient 外部注入的共享 HTTP 客户端（测试打桩 / 路由层统一连接池治理）
+     */
+    public SiliconFlowChatClient(String baseUrl, String apiKey, String model, okhttp3.OkHttpClient httpClient) {
+        this(baseUrl, apiKey, DEFAULT_CHAT_PATH, model, httpClient);
+    }
+
+    public SiliconFlowChatClient(String baseUrl, String apiKey, String chatPath, String model, okhttp3.OkHttpClient httpClient) {
+        super(baseUrl, apiKey, chatPath, httpClient);
+        this.modelName = model;
+    }
+
     @Override
     public String provider() {
         return PROVIDER;
@@ -51,5 +63,20 @@ public class SiliconFlowChatClient extends AbstractOpenAIStyleChatClient {
     @Override
     public String model() {
         return modelName;
+    }
+
+    /**
+     * SiliconFlow 差异：思考开关经 {@code enable_thinking} 请求字段下发（Qwen3 系思考模型）；
+     * 采样参数比 OpenAI 基座多支持 {@code top_k}。
+     */
+    @Override
+    protected void customizePayload(com.google.gson.JsonObject payload,
+            com.zhixing.framework.convention.ChatRequest request) {
+        if (Boolean.TRUE.equals(request.getThinking())) {
+            payload.addProperty("enable_thinking", true);
+        }
+        if (request.getTopK() != null) {
+            payload.addProperty("top_k", request.getTopK());
+        }
     }
 }
