@@ -16,7 +16,6 @@
 
 package com.zhixing.user.config;
 
-import org.springframework.http.HttpMethod;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 import org.springframework.web.servlet.HandlerInterceptor;
@@ -27,7 +26,6 @@ import com.zhixing.user.dao.entity.UserDO;
 import com.zhixing.user.dao.mapper.UserMapper;
 
 import cn.dev33.satoken.stp.StpUtil;
-import jakarta.servlet.DispatcherType;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
@@ -50,7 +48,7 @@ public class UserContextInterceptor implements HandlerInterceptor {
 
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) {
-        if (skip(request)) {
+        if (SaTokenConfig.shouldSkip(request)) {
             return true;
         }
         String loginId = StpUtil.getLoginIdAsString();
@@ -70,10 +68,5 @@ public class UserContextInterceptor implements HandlerInterceptor {
     public void afterCompletion(HttpServletRequest request, HttpServletResponse response, Object handler,
             Exception ex) {
         UserContext.clear();
-    }
-
-    private boolean skip(HttpServletRequest request) {
-        return DispatcherType.ASYNC.equals(request.getDispatcherType())
-                || HttpMethod.OPTIONS.matches(request.getMethod());
     }
 }

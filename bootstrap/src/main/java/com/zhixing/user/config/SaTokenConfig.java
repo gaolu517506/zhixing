@@ -16,43 +16,31 @@
 
 package com.zhixing.user.config;
 
-import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
-import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
-import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
-import cn.dev33.satoken.interceptor.SaInterceptor;
-import cn.dev33.satoken.stp.StpUtil;
 import jakarta.servlet.DispatcherType;
 import jakarta.servlet.http.HttpServletRequest;
-import jakarta.servlet.http.HttpServletResponse;
-import lombok.RequiredArgsConstructor;
 
 /**
- * Sa-Token 登录拦截装配：拦截 /**，白名单 /auth/** 与 /error；
- * 额外放行 ASYNC 异步调度（SSE 完成回调）与 OPTIONS 预检。
- * （demo 模式只读拦截器由 rag 车道装配，见 endpoints §0.6 拦截器链。）
+ * Sa-Token 拦截器链放行规则（endpoints §0.6）：业务白名单与两类放行请求
+ * （ASYNC 异步调度 / OPTIONS 预检）。三段链的注册由 rag 车道例外
+ * {@code com.zhixing.rag.config.WebConfig} 统一装配，本类只承载规则本体。
  */
-@Configuration
-@RequiredArgsConstructor
-public class SaTokenConfig implements WebMvcConfigurer {
+public final class SaTokenConfig {
 
-    private final UserContextInterceptor userContextInterceptor;
+    /**
+     * 鉴权白名单：登录端点与错误页。
+     */
+    public static final String[] EXCLUDE_PATH_PATTERNS = {"/auth/**", "/error"};
 
-    @Override
-    public void addInterceptors(InterceptorRegistry registry) {
-        registry.addInterceptor(new SaInterceptor(handle -> StpUtil.checkLogin()) {
-            @Override
-            public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler)
-                    throws Exception {
-                if (DispatcherType.ASYNC.equals(request.getDispatcherType())
-                        || HttpMethod.OPTIONS.matches(request.getMethod())) {
-                    return true;
-                }
-                return super.preHandle(request, response, handler);
-            }
-        }).addPathPatterns("/**").excludePathPatterns("/auth/**", "/error");
-        registry.addInterceptor(userContextInterceptor)
-                .addPathPatterns("/**").excludePathPatterns("/auth/**", "/error");
+    private SaTokenConfig() {
+    }
+
+    /**
+     * ASYNC 异步调度（SSE 完成回调）与 OPTIONS 预检不进入拦截语义。
+     */
+    public static boolean shouldSkip(HttpServletRequest request) {
+        return DispatcherType.ASYNC.equals(request.getDispatcherType())
+                || HttpMethod.OPTIONS.matches(request.getMethod());
     }
 }
