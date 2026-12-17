@@ -16,17 +16,28 @@
 
 package com.zhixing.framework.distributedid;
 
+import cn.hutool.core.lang.Singleton;
+import cn.hutool.core.lang.Snowflake;
+
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
+import org.springframework.scripting.support.ResourceScriptSource;
 import org.springframework.stereotype.Component;
+import org.springframework.util.CollectionUtils;
 
 import jakarta.annotation.PostConstruct;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
+import java.util.Collections;
+import java.util.List;
+
 /**
- * 分布式 Snowflake 初始化器（签名层骨架，行为实现待 framework 轨道补全）：
- * 经 Redis Lua（lua/snowflake_init.lua）原子分配 workerId/datacenterId。
+ * 分布式 Snowflake 初始化器：
+ * 启动时经 Redis Lua（lua/snowflake_init.lua）原子分配 workerId/datacenterId，
+ * 写入 Hutool 单例容器供 {@link cn.hutool.core.util.IdUtil#getSnowflakeNextId()} 使用。
  */
 @Slf4j
 @Component
@@ -38,6 +49,22 @@ public class SnowflakeIdInitializer {
     @SuppressWarnings({"rawtypes", "unchecked"})
     @PostConstruct
     public void init() {
-        throw new UnsupportedOperationException("待 framework 轨道实现");
+        try {
+            DefaultRedisScript<List> redisScript = new DefaultRedisScript<>();
+            redisScript.setScriptSource(new ResourceScriptSource(new ClassPathResource("lua/snowflake_init.lua")));
+            redisScript.setResultType(List.class);
+
+            List<Long> result = (List<Long>) stringRedisTemplate.execute(redisScript, Collections.emptyList());
+
+            if (CollectionUtils.isEmpty(result) || result.size() != 2) {
+                throw new RuntimeException("从Redis获取WorkerId和DataCenterId失败");
+            }
+            long workerId = result.get(0);
+            long datacenterId = result.get(1);
+            Singleton.put(new Snowflake(workerId, datacenterId));
+            log.info("分布式 Snowflake 初始化完成：workerId={}，datacenterId={}", workerId, datacenterId);
+        } catch (Exception e) {
+            throw new RuntimeException("分布式Snowflake初始化失败", e);
+        }
     }
 }
