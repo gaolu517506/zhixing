@@ -23,8 +23,9 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * SSE 发送器封装（签名层骨架，行为实现待 framework 轨道补全）：
- * 线程安全封装，内部 AtomicBoolean 保证连接只关闭一次。
+ * SSE 发送器封装：线程安全封装，内部 AtomicBoolean 保证连接只关闭一次。
+ * 构造时注册容器三回调置 closed；已关闭后的发送静默跳过；
+ * complete/fail 均以 CAS 保证幂等，连接只关一次。
  */
 @Slf4j
 public class SseEmitterSender {
@@ -35,17 +36,36 @@ public class SseEmitterSender {
 
     public SseEmitterSender(SseEmitter emitter) {
         this.emitter = emitter;
+        emitter.onCompletion(() -> closed.set(true));
+        emitter.onTimeout(() -> closed.set(true));
+        emitter.onError(throwable -> closed.set(true));
     }
 
     public void sendEvent(String eventName, Object data) {
-        throw new UnsupportedOperationException("待 framework 轨道实现");
+        if (closed.get()) {
+            return;
+        }
+        try {
+            if (eventName == null) {
+                emitter.send(data);
+            } else {
+                emitter.send(SseEmitter.event().name(eventName).data(data));
+            }
+        } catch (Exception e) {
+            fail(e);
+        }
     }
 
     public void complete() {
-        throw new UnsupportedOperationException("待 framework 轨道实现");
+        if (closed.compareAndSet(false, true)) {
+            emitter.complete();
+        }
     }
 
     public void fail(Throwable throwable) {
-        throw new UnsupportedOperationException("待 framework 轨道实现");
+        log.warn("SSE send failed", throwable);
+        if (closed.compareAndSet(false, true)) {
+            emitter.completeWithError(throwable);
+        }
     }
 }

@@ -1,4 +1,4 @@
-# 知行模块拓扑与包结构契约（structure · v1.1.2）
+# 知行模块拓扑与包结构契约（structure · v1.1.3）
 
 > 本契约为知行工程的结构冻结规格：模块拓扑、依赖方向、每模块完整包树、启动类与扫描配置、前端工程结构。全部轨道的「车道边界」以本契约为准。
 > 命名总约定：系统名「知行」；groupId `com.zhixing`；根 artifactId `zhixing`；模块 `zhixing-bootstrap` / `zhixing-framework` / `zhixing-infra-ai` / `zhixing-mcp-server`；根包 `com.zhixing`；context-path `/api/zhixing`；审计 tenant `zhixing`；S3 桶 `zhixing-sources` / `zhixing-assets`；默认向量集合 `zhixing_default_store`；ES 索引 `zhixing_keyword_store`。`rag.*` 配置键族属对外契约，逐字保留（`rag` 为通用技术词，非品牌词）；带品牌前缀的顶层开关段统一以 `zhixing` 作为前缀段（键结构不变，仅前缀随目标品牌替换）。
@@ -45,6 +45,8 @@
 | bizlog-sdk.version | 3.0.6 |
 | javax-validation-api.version | 2.0.1.Final |
 | spotless-maven-plugin.version | 2.22.1 |
+| maven-surefire-plugin.version | 3.5.4（v1.1.3 增，必须钉 3.x——`@{argLine}` 延迟替换语法需 surefire 2.17+；未钉版本时 Maven 内置默认 2.12.4 会把字面量 `@{argLine}` 传给测试 JVM（被当作 @argfile）直接崩溃） |
+| maven-compiler-plugin.version | 3.13.0（v1.1.3 增，必须钉 3.6.1+——Maven 3.8.5 内置默认 3.1 不认识 `<parameters>` 配置项（静默忽略）；Spring 6 参数名解析只认 MethodParameters 属性，不钉版本则 `#参数名` SpEL 键解析为 null） |
 | argLine | （空属性。surefire 的 `@{argLine}` 需要该属性存在；未接入 jacoco 时给出空默认值，避免 fork 出的测试 JVM 收到字面量 `@{argLine}` 崩溃） |
 
 - 根级 `<dependencyManagement>`（import 型 BOM + 直管坐标）：
@@ -71,9 +73,9 @@
 - 根级全局依赖（所有模块继承）：`org.springframework.boot:spring-boot-starter`、`org.springframework.boot:spring-boot-starter-test`（test）、`org.projectlombok:lombok`
 - 根级 `<build><pluginManagement>`：`org.springframework.boot:spring-boot-maven-plugin`（version=${spring-boot.version}，execution goal `repackage`）
 - 根级 `<build><plugins>`：
-  - `maven-compiler-plugin`：source/target=${java.version}，encoding=UTF-8，`<parameters>true</parameters>`
+  - `maven-compiler-plugin`：`<version>${maven-compiler-plugin.version}</version>`（3.13.0，v1.1.3 增——Maven 3.8.5 内置默认 3.1 不认识 `<parameters>` 配置项会静默忽略，Spring 6 参数名解析只认 MethodParameters 属性）；source/target=${java.version}，encoding=UTF-8，`<parameters>true</parameters>`
   - `maven-dependency-plugin`：执行 goal `properties`
-  - `maven-surefire-plugin`：`<argLine>@{argLine} -javaagent:${org.mockito:mockito-core:jar}</argLine>`（mockito 以 agent 方式挂载，配合 maven-dependency-plugin 的 properties goal 解析 mockito jar 路径）
+  - `maven-surefire-plugin`：`<version>${maven-surefire-plugin.version}</version>`（3.5.4，v1.1.3 增）；`<argLine>@{argLine} -javaagent:${org.mockito:mockito-core:jar}</argLine>`（mockito 以 agent 方式挂载，配合 maven-dependency-plugin 的 properties goal 解析 mockito jar 路径）
   - `com.diffplug.spotless:spotless-maven-plugin:${spotless-maven-plugin.version}`：`<java><licenseHeader><file>${maven.multiModuleProjectDirectory}/resources/format/copyright.txt</file>`；execution goal `apply` 绑定 phase `compile`（编译期自动格式化/补许可证头）。copyright.txt 内容为 Apache License 2.0 标准注释头
 - 仓库根 `lombok.config`：
 

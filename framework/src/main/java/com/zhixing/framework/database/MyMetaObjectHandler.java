@@ -16,24 +16,30 @@
 
 package com.zhixing.framework.database;
 
+import java.util.Date;
+
 import com.baomidou.mybatisplus.core.handlers.MetaObjectHandler;
 
 import org.apache.ibatis.reflection.MetaObject;
 
 /**
- * MyBatis-Plus 字段自动填充（签名层骨架，行为实现待 framework 轨道补全）：
+ * MyBatis-Plus 字段自动填充：
  * 逻辑删除字段 deleted（Integer，0 未删）与审计字段 createTime/updateTime 的自动填充器；
+ * insert 严格填充三字段（createTime 与 updateTime 取同一时间值），update 仅更新 updateTime。
  * Bean 由 DataBaseConfiguration#myMetaObjectHandler 注册。
  */
 public class MyMetaObjectHandler implements MetaObjectHandler {
 
     @Override
     public void insertFill(MetaObject metaObject) {
-        throw new UnsupportedOperationException("待 framework 轨道实现");
+        Date now = new Date();
+        strictInsertFill(metaObject, "createTime", Date.class, now);
+        strictInsertFill(metaObject, "updateTime", Date.class, now);
+        strictInsertFill(metaObject, "deleted", () -> 0, Integer.class);
     }
 
     @Override
     public void updateFill(MetaObject metaObject) {
-        throw new UnsupportedOperationException("待 framework 轨道实现");
+        setFieldValByName("updateTime", new Date(), metaObject);
     }
 }

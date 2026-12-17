@@ -16,20 +16,24 @@
 
 package com.zhixing.framework.idempotent;
 
-import org.junit.jupiter.api.Disabled;
+import java.lang.reflect.Method;
+
+import org.aspectj.lang.ProceedingJoinPoint;
 import org.junit.jupiter.api.Test;
 import org.redisson.api.RedissonClient;
+import org.springframework.mock.web.MockMultipartFile;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * IdempotentSubmitAspect 契约断言（附录 A）：
  * new IdempotentSubmitAspect(RedissonClient) 单参构造；MultipartFile 参数 MD5 只取元数据
  * （name/originalFilename/contentType/size），相同元数据不同内容 MD5 相同，不同 name MD5 不同。
- * 切面行为待 framework 轨道实现，先 @Disabled 避免红测。
  */
-@Disabled("待 framework 轨道实现切面行为后启用")
 class IdempotentSubmitAspectTest {
 
     @Test
@@ -38,9 +42,32 @@ class IdempotentSubmitAspectTest {
     }
 
     @Test
-    void multipartFileArgsMd5ShouldOnlyDependOnMetadata() {
-        // 私有方法 calcArgsMD5 经反射可达，待切面实现后补全断言：
-        // 1. 构造两个内容不同但元数据（name/originalFilename/contentType/size）相同的 MultipartFile，MD5 应相同；
-        // 2. 仅 name 不同的两个文件，MD5 应不同。
+    void multipartFileArgsMd5ShouldOnlyDependOnMetadata() throws Exception {
+        IdempotentSubmitAspect aspect = new IdempotentSubmitAspect(mock(RedissonClient.class));
+        Method calcArgsMD5 = IdempotentSubmitAspect.class.getDeclaredMethod("calcArgsMD5", ProceedingJoinPoint.class);
+        calcArgsMD5.setAccessible(true);
+
+        byte[] firstContent = "AAAAAAAAAAAAAAAAA".getBytes();
+        byte[] secondContent = "BBBBBBBBBBBBBBBBB".getBytes();
+        assertEquals(firstContent.length, secondContent.length);
+        MockMultipartFile first = new MockMultipartFile("file", "a.txt", "text/plain", firstContent);
+        MockMultipartFile sameMetadataDifferentContent = new MockMultipartFile("file", "a.txt", "text/plain", secondContent);
+        MockMultipartFile differentName = new MockMultipartFile("upload", "a.txt", "text/plain", firstContent);
+
+        ProceedingJoinPoint firstJoinPoint = mock(ProceedingJoinPoint.class);
+        when(firstJoinPoint.getArgs()).thenReturn(new Object[]{first});
+        ProceedingJoinPoint sameMetadataJoinPoint = mock(ProceedingJoinPoint.class);
+        when(sameMetadataJoinPoint.getArgs()).thenReturn(new Object[]{sameMetadataDifferentContent});
+        ProceedingJoinPoint differentNameJoinPoint = mock(ProceedingJoinPoint.class);
+        when(differentNameJoinPoint.getArgs()).thenReturn(new Object[]{differentName});
+
+        String firstMd5 = (String) calcArgsMD5.invoke(aspect, firstJoinPoint);
+        String sameMetadataMd5 = (String) calcArgsMD5.invoke(aspect, sameMetadataJoinPoint);
+        String differentNameMd5 = (String) calcArgsMD5.invoke(aspect, differentNameJoinPoint);
+
+        // 内容不同但元数据（name/originalFilename/contentType/size）相同 → MD5 相同
+        assertEquals(firstMd5, sameMetadataMd5);
+        // 仅 name 不同 → MD5 不同
+        assertNotEquals(firstMd5, differentNameMd5);
     }
 }
