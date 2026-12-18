@@ -17,21 +17,38 @@
 package com.zhixing.knowledge.service.impl;
 
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Date;
+import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 
+import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.zhixing.framework.distributedid.CustomIdentifierGenerator;
 import com.zhixing.framework.mq.producer.MessageQueueProducer;
+import com.zhixing.knowledge.controller.request.KnowledgeDocumentUpdateRequest;
 import com.zhixing.knowledge.controller.request.KnowledgeDocumentUploadRequest;
+import com.zhixing.knowledge.controller.vo.KnowledgeDocumentChunkLogVO;
+import com.zhixing.knowledge.controller.vo.KnowledgeDocumentSearchVO;
 import com.zhixing.knowledge.controller.vo.KnowledgeDocumentVO;
 import com.zhixing.knowledge.dao.entity.KnowledgeBaseDO;
+import com.zhixing.knowledge.dao.entity.KnowledgeChunkDO;
+import com.zhixing.knowledge.dao.entity.KnowledgeDocumentChunkLogDO;
 import com.zhixing.knowledge.dao.entity.KnowledgeDocumentDO;
 import com.zhixing.knowledge.dao.mapper.KnowledgeBaseMapper;
+import com.zhixing.knowledge.dao.mapper.KnowledgeChunkMapper;
+import com.zhixing.knowledge.dao.mapper.KnowledgeDocumentChunkLogMapper;
 import com.zhixing.knowledge.dao.mapper.KnowledgeDocumentMapper;
 import com.zhixing.knowledge.enums.DocumentStatus;
 import com.zhixing.knowledge.enums.SourceType;
 import com.zhixing.knowledge.mq.event.KnowledgeDocumentChunkEvent;
 import com.zhixing.knowledge.service.KnowledgeDocumentService;
+import com.zhixing.rag.core.vector.VectorStoreService;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -41,8 +58,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 
 /**
- * 知识库文档服务实现：上传走 RocketMQ 事务消息（半消息 → 本地事务插文档行 →
- * commit），分块异步化；状态流转由消费端回调本服务完成。
+ * 知识库文档服务实现：上传走 RocketMQ 事务消息异步分块；补全查询/更新/删除/启停/
+ * 分块日志/预览/下载；上传字节落本机临时目录供预览与流式下载。
  */
 @Slf4j
 @Service
@@ -56,7 +73,10 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
     private final KnowledgeBaseMapper baseMapper;
     private final MessageQueueProducer messageQueueProducer;
     private final TransactionTemplate transactionTemplate;
-    private final com.zhixing.framework.distributedid.CustomIdentifierGenerator identifierGenerator;
+    private final CustomIdentifierGenerator identifierGenerator;
+    private final KnowledgeDocumentChunkLogMapper chunkLogMapper;
+    private final KnowledgeChunkMapper chunkMapper;
+    private final VectorStoreService vectorStoreService;
 
     @Override
     public KnowledgeDocumentVO upload(String kbId, KnowledgeDocumentUploadRequest request, MultipartFile file,
@@ -68,7 +88,10 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
         try {
             byte[] content = file == null ? new byte[0] : file.getBytes();
             String fileName = file == null ? request.getSourceLocation() : file.getOriginalFilename();
-            String extension = fileName != null && fileName.contains(".")
+            if (fileName == null || fileName.isBlank()) {
+                fileName = "upload.bin";
+            }
+            String extension = fileName.contains(".")
                     ? fileName.substring(fileName.lastIndexOf('.') + 1).toLowerCase() : "txt";
             String fileType = "md".equals(extension) || "markdown".equals(extension) ? "md" : extension;
 
@@ -91,7 +114,6 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
                     .createdBy(operatorId)
                     .updatedBy(operatorId)
                     .build();
-            // 发送前显式定稿雪花 id：事务消息 keys/body 依赖它，insert 时 MP 见非空 id 不再覆盖
             document.setId(identifierGenerator.nextUUID(document));
 
             KnowledgeDocumentChunkEvent event = KnowledgeDocumentChunkEvent.builder()
@@ -105,19 +127,18 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
                     .operatorId(operatorId)
                     .build();
 
-            // 事务消息：本地事务 = 插入文档行；提交后分块事件对消费者可见
-            // （body 直接传事件载荷，framework Adapter 内部统一包 MessageWrapper）
             AtomicReference<String> docIdRef = new AtomicReference<>();
-            messageQueueProducer.sendInTransaction(CHUNK_TOPIC, document.getId(),
-                    "文档上传分块",
-                    event,
+            messageQueueProducer.sendInTransaction(CHUNK_TOPIC, document.getId(), "文档上传分块", event,
                     tx -> {
                         documentMapper.insert(document);
                         docIdRef.set(document.getId());
                         log.info("本地事务提交：文档行已插入 docId={} status=PENDING", document.getId());
                     });
             document.setId(docIdRef.get());
+            saveLocalFile(document.getId(), content);
             return toVo(document);
+        } catch (IllegalArgumentException ex) {
+            throw ex;
         } catch (Exception ex) {
             throw new IllegalStateException("文档上传失败: " + ex.getMessage(), ex);
         }
@@ -139,9 +160,8 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
                 .ingestionSpec(document.getIngestionSpec())
                 .operatorId(operatorId)
                 .build();
-        documentMapper.update(null, Wrappers.<KnowledgeDocumentDO>lambdaUpdate()
-                .eq(KnowledgeDocumentDO::getId, docId)
-                .set(KnowledgeDocumentDO::getStatus, DocumentStatus.PENDING.name().toLowerCase()));
+        document.setStatus(DocumentStatus.PENDING.name().toLowerCase());
+        documentMapper.updateById(document);
         messageQueueProducer.send(CHUNK_TOPIC, docId, "文档重分块", event);
     }
 
@@ -153,27 +173,180 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
 
     @Override
     public void markRunning(String docId) {
-        documentMapper.update(null, Wrappers.<KnowledgeDocumentDO>lambdaUpdate()
-                .eq(KnowledgeDocumentDO::getId, docId)
-                .set(KnowledgeDocumentDO::getStatus, DocumentStatus.RUNNING.name().toLowerCase()));
-        log.info("状态流转：docId={} → RUNNING", docId);
+        KnowledgeDocumentDO document = documentMapper.selectById(docId);
+        if (document != null) {
+            document.setStatus(DocumentStatus.RUNNING.name().toLowerCase());
+            documentMapper.updateById(document);
+            log.info("状态流转：docId={} → RUNNING", docId);
+        }
     }
 
     @Override
     public void markSuccess(String docId, int chunkCount) {
-        documentMapper.update(null, Wrappers.<KnowledgeDocumentDO>lambdaUpdate()
-                .eq(KnowledgeDocumentDO::getId, docId)
-                .set(KnowledgeDocumentDO::getStatus, DocumentStatus.SUCCESS.name().toLowerCase())
-                .set(KnowledgeDocumentDO::getChunkCount, chunkCount));
-        log.info("状态流转：docId={} → SUCCESS chunkCount={}", docId, chunkCount);
+        KnowledgeDocumentDO document = documentMapper.selectById(docId);
+        if (document != null) {
+            document.setStatus(DocumentStatus.SUCCESS.name().toLowerCase());
+            document.setChunkCount(chunkCount);
+            documentMapper.updateById(document);
+            log.info("状态流转：docId={} → SUCCESS chunkCount={}", docId, chunkCount);
+        }
     }
 
     @Override
     public void markFailed(String docId, String errorMessage) {
-        documentMapper.update(null, Wrappers.<KnowledgeDocumentDO>lambdaUpdate()
-                .eq(KnowledgeDocumentDO::getId, docId)
-                .set(KnowledgeDocumentDO::getStatus, DocumentStatus.FAILED.name().toLowerCase()));
-        log.info("状态流转：docId={} → FAILED 原因: {}", docId, errorMessage);
+        KnowledgeDocumentDO document = documentMapper.selectById(docId);
+        if (document != null) {
+            document.setStatus(DocumentStatus.FAILED.name().toLowerCase());
+            documentMapper.updateById(document);
+            log.info("状态流转：docId={} → FAILED 原因: {}", docId, errorMessage);
+        }
+    }
+
+    @Override
+    public void delete(String docId) {
+        KnowledgeDocumentDO document = documentMapper.selectById(docId);
+        if (document == null) {
+            return;
+        }
+        documentMapper.deleteById(docId);
+        chunkMapper.delete(Wrappers.<KnowledgeChunkDO>lambdaQuery().eq(KnowledgeChunkDO::getDocId, docId));
+        KnowledgeBaseDO base = baseMapper.selectById(document.getKbId());
+        if (base != null && base.getCollectionName() != null) {
+            vectorStoreService.deleteByDocument(com.zhixing.core.chunk.model.ChunkMetadata.builder()
+                    .docId(docId).collectionName(base.getCollectionName()).build());
+        }
+    }
+
+    @Override
+    public void update(String docId, KnowledgeDocumentUpdateRequest request, String operatorId) {
+        KnowledgeDocumentDO document = documentMapper.selectById(docId);
+        if (document == null) {
+            throw new IllegalArgumentException("文档不存在: " + docId);
+        }
+        if (request.getDocName() != null) {
+            document.setDocName(request.getDocName());
+        }
+        if (request.getProcessMode() != null) {
+            document.setProcessMode(request.getProcessMode());
+        }
+        if (request.getIngestionSpec() != null) {
+            document.setIngestionSpec(request.getIngestionSpec());
+        }
+        if (request.getPipelineId() != null) {
+            document.setPipelineId(request.getPipelineId());
+        }
+        if (request.getSourceLocation() != null) {
+            document.setSourceLocation(request.getSourceLocation());
+        }
+        if (request.getScheduleEnabled() != null) {
+            document.setScheduleEnabled(request.getScheduleEnabled());
+        }
+        if (request.getScheduleCron() != null) {
+            document.setScheduleCron(request.getScheduleCron());
+        }
+        document.setUpdatedBy(operatorId);
+        documentMapper.updateById(document);
+    }
+
+    @Override
+    public IPage<KnowledgeDocumentVO> page(String kbId, int current, int size, String status, String keyword) {
+        Page<KnowledgeDocumentDO> page = documentMapper.selectPage(new Page<>(current, size),
+                Wrappers.<KnowledgeDocumentDO>lambdaQuery()
+                        .eq(KnowledgeDocumentDO::getKbId, kbId)
+                        .eq(status != null && !status.isBlank(), KnowledgeDocumentDO::getStatus, status)
+                        .like(keyword != null && !keyword.isBlank(), KnowledgeDocumentDO::getDocName, keyword)
+                        .orderByDesc(KnowledgeDocumentDO::getCreateTime));
+        return page.convert(this::toVo);
+    }
+
+    @Override
+    public List<KnowledgeDocumentSearchVO> search(String keyword, int limit) {
+        Page<KnowledgeDocumentDO> page = documentMapper.selectPage(new Page<>(1, Math.max(1, limit)),
+                Wrappers.<KnowledgeDocumentDO>lambdaQuery()
+                        .like(keyword != null && !keyword.isBlank(), KnowledgeDocumentDO::getDocName, keyword)
+                        .orderByDesc(KnowledgeDocumentDO::getCreateTime));
+        List<KnowledgeDocumentSearchVO> result = new ArrayList<>();
+        for (KnowledgeDocumentDO document : page.getRecords()) {
+            KnowledgeBaseDO base = baseMapper.selectById(document.getKbId());
+            result.add(KnowledgeDocumentSearchVO.builder()
+                    .id(document.getId())
+                    .kbId(document.getKbId())
+                    .docName(document.getDocName())
+                    .kbName(base == null ? null : base.getName())
+                    .build());
+        }
+        return result;
+    }
+
+    @Override
+    public void enable(String docId, boolean value, String operatorId) {
+        KnowledgeDocumentDO document = documentMapper.selectById(docId);
+        if (document == null) {
+            throw new IllegalArgumentException("文档不存在: " + docId);
+        }
+        document.setEnabled(value ? 1 : 0);
+        document.setUpdatedBy(operatorId);
+        documentMapper.updateById(document);
+    }
+
+    @Override
+    public IPage<KnowledgeDocumentChunkLogVO> chunkLogs(String docId, int current, int size) {
+        Page<KnowledgeDocumentChunkLogDO> page = chunkLogMapper.selectPage(new Page<>(current, size),
+                Wrappers.<KnowledgeDocumentChunkLogDO>lambdaQuery()
+                        .eq(KnowledgeDocumentChunkLogDO::getDocId, docId)
+                        .orderByDesc(KnowledgeDocumentChunkLogDO::getCreateTime));
+        return page.convert(log -> KnowledgeDocumentChunkLogVO.builder()
+                .id(log.getId())
+                .docId(log.getDocId())
+                .status(log.getStatus())
+                .processMode(log.getProcessMode())
+                .parseProfile(log.getParseProfile())
+                .pipelineId(log.getPipelineId())
+                .extractDuration(log.getExtractDuration())
+                .chunkDuration(log.getChunkDuration())
+                .embedDuration(log.getEmbedDuration())
+                .persistDuration(log.getPersistDuration())
+                .totalDuration(log.getTotalDuration())
+                .chunkCount(log.getChunkCount())
+                .errorMessage(log.getErrorMessage())
+                .startTime(log.getStartTime())
+                .endTime(log.getEndTime())
+                .createTime(log.getCreateTime())
+                .build());
+    }
+
+    @Override
+    public String preview(String docId) {
+        byte[] bytes = fileContent(docId);
+        return new String(bytes, StandardCharsets.UTF_8);
+    }
+
+    @Override
+    public byte[] fileContent(String docId) {
+        KnowledgeDocumentDO document = documentMapper.selectById(docId);
+        if (document == null) {
+            throw new IllegalArgumentException("文档不存在: " + docId);
+        }
+        Path path = localFilePath(docId);
+        try {
+            return Files.exists(path) ? Files.readAllBytes(path) : new byte[0];
+        } catch (Exception ex) {
+            throw new IllegalStateException("文档文件读取失败: " + ex.getMessage(), ex);
+        }
+    }
+
+    private void saveLocalFile(String docId, byte[] content) {
+        try {
+            Path path = localFilePath(docId);
+            Files.createDirectories(path.getParent());
+            Files.write(path, content);
+        } catch (Exception ex) {
+            log.warn("上传文件本地落盘失败（不阻断主链路）: {}", ex.getMessage());
+        }
+    }
+
+    private Path localFilePath(String docId) {
+        return Path.of(System.getProperty("java.io.tmpdir"), "zhixing-files", docId);
     }
 
     private KnowledgeDocumentVO toVo(KnowledgeDocumentDO document) {

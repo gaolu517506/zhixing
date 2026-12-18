@@ -19,6 +19,7 @@ package com.zhixing.rag.core.vector;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
 
@@ -31,9 +32,15 @@ import org.springframework.stereotype.Component;
 @Slf4j
 @Component
 @RequiredArgsConstructor
-public class PgVectorStoreAdmin {
+@ConditionalOnProperty(name = "rag.vector.type", havingValue = "pg", matchIfMissing = true)
+public class PgVectorStoreAdmin implements VectorStoreAdmin {
 
     private final JdbcTemplate jdbcTemplate;
+
+    @Override
+    public void ensureVectorSpace(VectorSpaceSpec spec) {
+        ensureVectorSpace(spec == null ? "default" : spec.getCollectionName());
+    }
 
     /**
      * 确保向量空间可用：HNSW 索引（vector_cosine_ops）不存在则 IF NOT EXISTS 兜底创建。
@@ -53,6 +60,7 @@ public class PgVectorStoreAdmin {
      *
      * @return 删除行数
      */
+    @Override
     public int dropVectorSpace(String collectionName) {
         Integer deleted = jdbcTemplate.update("DELETE FROM t_knowledge_vector WHERE collection_name = ?", collectionName);
         log.info("清理 collection={} 残留向量 {} 行", collectionName, deleted);

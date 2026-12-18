@@ -16,46 +16,48 @@
 
 package com.zhixing.knowledge.service;
 
-import org.springframework.web.multipart.MultipartFile;
+import java.util.List;
 
+import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.zhixing.knowledge.controller.request.KnowledgeDocumentUpdateRequest;
 import com.zhixing.knowledge.controller.request.KnowledgeDocumentUploadRequest;
+import com.zhixing.knowledge.controller.vo.KnowledgeDocumentChunkLogVO;
+import com.zhixing.knowledge.controller.vo.KnowledgeDocumentSearchVO;
 import com.zhixing.knowledge.controller.vo.KnowledgeDocumentVO;
 
+import org.springframework.web.multipart.MultipartFile;
+
 /**
- * 知识库文档服务契约：上传（事务消息异步分块）、状态流转与查询。
+ * 知识库文档服务契约：上传、状态流转、查询、更新、删除、启停、分块日志、预览/下载。
  */
 public interface KnowledgeDocumentService {
 
-    /**
-     * 上传文档：本地事务插入文档行（PENDING）→ 事务消息投递分块事件。
-     *
-     * @return 文档 VO（含状态 PENDING）
-     */
     KnowledgeDocumentVO upload(String kbId, KnowledgeDocumentUploadRequest request, MultipartFile file,
                                String operatorId);
 
-    /**
-     * 触发重分块（状态回 RUNNING 重新投递分块事件）。
-     */
     void triggerChunk(String docId, String operatorId);
 
-    /**
-     * 按 ID 查询文档 VO；不存在返回 null。
-     */
     KnowledgeDocumentVO getById(String docId);
 
-    /**
-     * 状态流转：RUNNING（分块开始）。
-     */
     void markRunning(String docId);
 
-    /**
-     * 状态流转：SUCCESS（分块完成，回填分块数量）。
-     */
     void markSuccess(String docId, int chunkCount);
 
-    /**
-     * 状态流转：FAILED。
-     */
     void markFailed(String docId, String errorMessage);
+
+    void delete(String docId);
+
+    void update(String docId, KnowledgeDocumentUpdateRequest request, String operatorId);
+
+    IPage<KnowledgeDocumentVO> page(String kbId, int current, int size, String status, String keyword);
+
+    List<KnowledgeDocumentSearchVO> search(String keyword, int limit);
+
+    void enable(String docId, boolean value, String operatorId);
+
+    IPage<KnowledgeDocumentChunkLogVO> chunkLogs(String docId, int current, int size);
+
+    String preview(String docId);
+
+    byte[] fileContent(String docId);
 }
