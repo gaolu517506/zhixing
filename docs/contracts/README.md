@@ -13,7 +13,7 @@
 | 3 | [endpoints.md](./endpoints.md) | 617 | 全部 HTTP 端点逐字段规格：统一 Result 协议与 7 类 Result 例外、错误码与全局异常翻译表、鉴权拦截器链与白名单、demo 模式语义、幂等注解使用点、分页形态、12 个业务域全部端点（方法/路径/入参/出参/鉴权） | 全部后端、前端 |
 | 4 | [sse-protocol.md](./sse-protocol.md) | 205 | 流式问答事件协议：请求定义与幂等、6 事件全集与逐字段载荷、5 种事件顺序状态机（正常/引导/取消/限流拒绝/demo 拒绝）+ 错误流、终态规则表、前端解析器/重试/取消约定、9 条施工验收要点 | RAG 主链路、前端 |
 | 5 | [framework-api.md](./framework-api.md) | 1107 | framework 模块全部 40 个公开类/接口/注解/枚举的逐字签名（Result/错误码全集 15 条/异常家族/UserContext/双幂等切面行为契约/雪花 Lua 全文/RocketMQ 事务消息含回查载荷双路径 v1.0.2/Trace 三 TTL/SseEmitterSender）、依赖坐标、测试资产断言 | infra-ai、存储与摄取、认证（接口先行 stub 依据） |
-| 6 | [config.md](./config.md) | 563 | application.yaml 全部 key 与默认值（ai.* 供应商/三档 tiers/embedding 1536 维/rag.* 检索漏斗四通道/公平限流/记忆/信号量/调度/MCP）、sa-token、环境变量 11 项、依赖坐标总表、mcp-server 配置、模型路由三态熔断与首包缓冲语义、附录 A queue_claim_atomic.lua 全文 | 全部 |
+| 6 | [config.md](./config.md) | 565 | application.yaml 全部 key 与默认值（ai.* 供应商/三档 tiers/embedding 1536 维/rag.* 检索漏斗四通道/公平限流/记忆/信号量/调度/MCP）、sa-token、环境变量 11 项、依赖坐标总表、mcp-server 配置、模型路由三态熔断与首包缓冲语义、附录 A queue_claim_atomic.lua 全文 | 全部 |
 | 7 | [prompt-templates.md](./prompt-templates.md) | 509 | 附录契约：bootstrap 九个 `.st` 提示词模板逐字全文（加载机制 PromptTemplateLoader、逐消费类映射、`data-zhixing-doc-id` 代码-模板耦合点） | RAG 主链路 |
 
 ## 契约间的引用关系
