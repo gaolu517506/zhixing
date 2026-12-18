@@ -1,4 +1,4 @@
-# 知行模块拓扑与包结构契约（structure · v1.1.3）
+# 知行模块拓扑与包结构契约（structure · v1.1.4）
 
 > 本契约为知行工程的结构冻结规格：模块拓扑、依赖方向、每模块完整包树、启动类与扫描配置、前端工程结构。全部轨道的「车道边界」以本契约为准。
 > 命名总约定：系统名「知行」；groupId `com.zhixing`；根 artifactId `zhixing`；模块 `zhixing-bootstrap` / `zhixing-framework` / `zhixing-infra-ai` / `zhixing-mcp-server`；根包 `com.zhixing`；context-path `/api/zhixing`；审计 tenant `zhixing`；S3 桶 `zhixing-sources` / `zhixing-assets`；默认向量集合 `zhixing_default_store`；ES 索引 `zhixing_keyword_store`。`rag.*` 配置键族属对外契约，逐字保留（`rag` 为通用技术词，非品牌词）；带品牌前缀的顶层开关段统一以 `zhixing` 作为前缀段（键结构不变，仅前缀随目标品牌替换）。
@@ -134,7 +134,7 @@ bootstrap 内部包树按业务域组织，与轨道并非一一对应，以下�
 | 窗口 1 framework | `zhixing-framework` 全模块（物理目录 `framework/`） |
 | 窗口 2 infra-ai | `zhixing-infra-ai` 全模块（物理目录 `infra-ai/`） |
 | 窗口 3 mcp-server | `zhixing-mcp-server` 全模块（物理目录 `mcp-server/`） |
-| 窗口 4 存储与摄取 | `knowledge/**`、`ingestion/**`（含 `ingestion/service/IntentTreeService(Impl)`）、`core/**`、`rag/core/{vector,keyword,storage}`（**跨包例外**，schema.md §4 同款裁决）、`rag/controller/{IntentTreeController, QueryTermMappingController}`（其 request/vo 配套文件随 Controller 同轨）、`rag/dao` 中 `IntentNodeDO/QueryTermMappingDO(+Mapper)`、`rag/service/QueryTermMappingAdminService(Impl)`、`rag/config` 中存储/向量/关键词相关（MilvusConfig、EsClientConfig、StorageClientConfig、StorageInitializer、VectorSpaceInitializer、RagStorageProperties、KeywordProperties、GraphSyncVectorStorePostProcessor、KeywordSyncVectorStorePostProcessor、GraphProperties）+ `rag/config/validation/**` 五类（**跨包例外 v1.1.1**：EnvironmentPostProcessor/FailureAnalyzer 为启动期基础设施，spring.factories 注册类必须同批落地，否则主应用启动失败）+ **集成地基**：`ZhixingApplication`、`application.yaml`、`META-INF/spring.factories`、`lua/queue_claim_atomic.lua`（文件由主控补全文，见台账 §6） |
+| 窗口 4 存储与摄取 | `knowledge/**`、`ingestion/**`（含 `ingestion/service/IntentTreeService(Impl)`）、`core/**`、`rag/core/{vector,keyword,storage}`（**跨包例外**，schema.md §4 同款裁决）、`rag/controller/{IntentTreeController, QueryTermMappingController}`（其 request/vo 配套文件随 Controller 同轨）、`rag/dao` 中 `IntentNodeDO/QueryTermMappingDO(+Mapper)`、`rag/service/QueryTermMappingAdminService(Impl)`、`rag/config` 中存储/向量/关键词相关（MilvusConfig、EsClientConfig、StorageClientConfig、StorageInitializer、VectorSpaceInitializer、RagStorageProperties、KeywordProperties、GraphSyncVectorStorePostProcessor、KeywordSyncVectorStorePostProcessor、GraphProperties）+ `rag/config/validation/**` 五类（**跨包例外 v1.1.1**：EnvironmentPostProcessor/FailureAnalyzer 为启动期基础设施，spring.factories 注册类必须同批落地，否则主应用启动失败）+ **集成地基**：`ZhixingApplication`、`application.yaml`、`META-INF/spring.factories`、`lua/queue_claim_atomic.lua`（文件由主控补全文，见台账 §6）+ `infra/config/InfraAiConfiguration.java`（**跨包例外 v1.1.4**：infra-ai Spring 装配层缺失补位，ST-5 交付；窗口 7 消费 Bean 不重复装配） |
 | 窗口 5 认证与用户 | `user/**` + **跨包例外**：`rag/config/{DemoModeInterceptor, DemoModeProperties, WebConfig}`（三段拦截器链装配） |
 | 独立仓库 | 前端 `zhixing-web`（窗口 6/9） |
 | 窗口 7 RAG 主链路 | `rag/**` 其余全部（controller 除窗口 4 的两个、core 除窗口 4 三子包、service 运行时、dao 其余、config 其余、aop/constant/dto/enums/eval/mq/trace/util）+ `RagTraceController` 全套 trace 链 |
@@ -265,6 +265,9 @@ com/zhixing/
 │       └── registry/
 │           ├── ParseProfile.java
 │           └── ParserRegistry.java
+├── infra/                                     ← AI 基础设施 Spring 装配（v1.1.4 跨包例外：ST-5 补位）
+│   └── config/
+│       └── InfraAiConfiguration.java          ← 由 AIModelProperties 组装 LLM/Embedding/Rerank/Vlm/Token 五个服务 Bean
 ├── ingestion/                                 ← 摄取流水线（controller / service / dao + 领域与节点引擎）
 │   ├── controller/
 │   │   ├── IngestionPipelineController.java
@@ -703,7 +706,7 @@ com/zhixing/
 └── （bootstrap 其余资源见 §5）
 ```
 
-bootstrap 测试源码（`src/test/java/com/zhixing`，测试矩阵随实现逐轨补齐）：`core/chunk/ChunkingFixtureTest`、`core/parser/mineru/MinerUPdfUploadFlowTest`、`infra/chat/RoutingLLMServiceHalfOpenRecoveryTest`、`infra/model/ChatTierConfigValidatorTest`、`infra/model/ModelSelectorTest`、`ingestion/dao/mapper/IngestionPipelineNodeMapperTest`、`ingestion/engine/ConditionEvaluatorTest`、`ingestion/engine/IngestionEngineTest`、`ingestion/service/impl/IngestionPipelineServiceImplTest`、`ingestion/service/impl/IngestionTaskServiceImplTest`、`knowledge/handler/RemoteFileFetcherTest`、`knowledge/schedule/ScheduleRefreshProcessorTest`、`knowledge/support/IngestionSpecCodecTest`、`rag/config/SearchChannelPropertiesTest`、`rag/core/graph/GraphFileSourceTest`、`rag/core/graph/LightRagClientTest`、`rag/core/intent/DefaultIntentClassifierTest`、`rag/core/intent/IntentNodeJsonTest`、`rag/core/memory/JdbcConversationMemorySummaryServiceTest`、`rag/core/prompt/AgentPromptResolverTest`、`rag/core/prompt/DefaultContextFormatterTest`、`rag/core/prompt/RAGPromptServiceTest`、`rag/core/retrieval/channel/{ChunkRankingTest, GraphSearchChannelTest, KeywordSearchChannelTest, RetrievalScopeResolverTest, ScopeQuotaTest, VectorSearchChannelTest, WebSearchChannelLiveTest, WebSearchChannelTest}`、`rag/core/retrieval/{MultiChannelRetrievalEngineTest, postprocessor/DeduplicationPostProcessorTest, RetrievalEngineTest}`、`rag/core/source/{CitationContextEnricherTest, CitationMarkupTest}`、`rag/core/vector/{PgVectorRetrieverServiceTest, strategy/CollectionParallelRetrieverTest}`、`rag/embedding/SiliconFlowEmbeddingServiceTests`、`rag/rewrite/{MultiQuestionRewriteServiceTests, QueryRewriteTests}`、`rag/service/impl/ConversationMessageServiceImplOrderTest`、`rag/service/pipeline/StreamChatPipelineTest`、`rag/service/ratelimit/ChatQueueLimiterTest`、`ZhixingCoreApplicationTests`、`service/ConversationMessageServiceTests`、`vector/MilvusCollectionTests`。
+bootstrap 测试源码（`src/test/java/com/zhixing`，测试矩阵随实现逐轨补齐）：`core/chunk/ChunkingFixtureTest`、`core/parser/mineru/MinerUPdfUploadFlowTest`、`infra/chat/RoutingLLMServiceHalfOpenRecoveryTest`、`infra/model/ChatTierConfigValidatorTest`、`infra/model/ModelSelectorTest`、`infra/config/InfraAiConfigurationTest`、`ingestion/dao/mapper/IngestionPipelineNodeMapperTest`、`ingestion/engine/ConditionEvaluatorTest`、`ingestion/engine/IngestionEngineTest`、`ingestion/service/impl/IngestionPipelineServiceImplTest`、`ingestion/service/impl/IngestionTaskServiceImplTest`、`knowledge/handler/RemoteFileFetcherTest`、`knowledge/schedule/ScheduleRefreshProcessorTest`、`knowledge/support/IngestionSpecCodecTest`、`rag/config/SearchChannelPropertiesTest`、`rag/core/graph/GraphFileSourceTest`、`rag/core/graph/LightRagClientTest`、`rag/core/intent/DefaultIntentClassifierTest`、`rag/core/intent/IntentNodeJsonTest`、`rag/core/memory/JdbcConversationMemorySummaryServiceTest`、`rag/core/prompt/AgentPromptResolverTest`、`rag/core/prompt/DefaultContextFormatterTest`、`rag/core/prompt/RAGPromptServiceTest`、`rag/core/retrieval/channel/{ChunkRankingTest, GraphSearchChannelTest, KeywordSearchChannelTest, RetrievalScopeResolverTest, ScopeQuotaTest, VectorSearchChannelTest, WebSearchChannelLiveTest, WebSearchChannelTest}`、`rag/core/retrieval/{MultiChannelRetrievalEngineTest, postprocessor/DeduplicationPostProcessorTest, RetrievalEngineTest}`、`rag/core/source/{CitationContextEnricherTest, CitationMarkupTest}`、`rag/core/vector/{PgVectorRetrieverServiceTest, strategy/CollectionParallelRetrieverTest}`、`rag/embedding/SiliconFlowEmbeddingServiceTests`、`rag/rewrite/{MultiQuestionRewriteServiceTests, QueryRewriteTests}`、`rag/service/impl/ConversationMessageServiceImplOrderTest`、`rag/service/pipeline/StreamChatPipelineTest`、`rag/service/ratelimit/ChatQueueLimiterTest`、`ZhixingCoreApplicationTests`、`service/ConversationMessageServiceTests`、`vector/MilvusCollectionTests`。
 
 ### 3.2 zhixing-framework（通用框架层，13 个包）
 
@@ -734,6 +737,7 @@ com/zhixing/infra/
 ```
 
 - 测试：`infra/chat/OpenAIStyleSseParserTest`
+- 注：bootstrap 侧 `com.zhixing.infra.config.InfraAiConfiguration`（§3.1）为 infra-ai 的 Spring 装配层（v1.1.4 裁决，ST-5 交付）；infra-ai 模块本身保持无 Spring 装配类
 
 ### 3.4 zhixing-mcp-server（独立工具服务）
 
@@ -952,4 +956,4 @@ admin 子页面（`src/pages/admin/`，共 12 个一级菜单入口，展开为 
 4. **AGENT_MAIN 槽位**：无种子记录（schema.md §5.2）、无运行时消费点；`AgentPromptResolver.resolve` 两级覆盖（内置 builtin 档案槽位为基线，激活 active 档案非空值覆盖）后缺失回落空串——该槽位为外部 ReAct 引擎预留，本期不落地引擎。
 5. **窗口 8 施工范围**（车道表归属不变）：agent 域 = 档案/提示词管理八端点（endpoints.md §4）+ 上述展示级接缝类 + `admin/**` + `audit/**`。ReAct 引擎本体 Out of Scope（与 spec 衔接：需求出现时另立 spec，主控先补契约再开窗口）。
 
-> 状态：已冻结 v1.1.2。变更须经主控仲裁后更新版本号并广播全部轨道。
+> 状态：已冻结 v1.1.4（v1.1.4 变更：bootstrap `infra/config/InfraAiConfiguration.java` 跨包例外，§3.0/§3.1/§3.3）。变更须经主控仲裁后更新版本号并广播全部轨道。
