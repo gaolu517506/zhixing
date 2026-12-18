@@ -17,19 +17,30 @@
 package com.zhixing.infra.embedding;
 
 import java.util.List;
-
-import org.junit.jupiter.api.Test;
+import java.util.concurrent.atomic.AtomicReference;
 
 import com.zhixing.framework.exception.RemoteException;
 
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
+import okhttp3.MediaType;
+import okhttp3.OkHttpClient;
+import okhttp3.Protocol;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
+import okio.Buffer;
+import org.junit.jupiter.api.Test;
+
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * OpenAI 兼容嵌入响应解析函数断言（IA-4 票面点名：解析函数）——
- * data[].embedding 按 index 归位、结构不符/非法 JSON fail-fast 抛 RemoteException。
+ * OpenAI 兼容嵌入客户端断言（IA-4 票面点名：解析函数 + ST-5 维度参数补丁断言）——
+ * data[].embedding 按 index 归位、结构不符/非法 JSON fail-fast 抛 RemoteException；
+ * 请求体在正配置维度时带 dimensions 参数（MRL 降维契约 1536）。
  */
 class AbstractOpenAIStyleEmbeddingClientTest {
 
@@ -68,5 +79,62 @@ class AbstractOpenAIStyleEmbeddingClientTest {
     void parseShouldRejectMalformedJson() {
         assertThrows(RemoteException.class,
                 () -> AbstractOpenAIStyleEmbeddingClient.parseEmbeddings("not-a-json"));
+    }
+
+    @Test
+    void embedShouldSendDimensionsWhenConfiguredPositive() {
+        AtomicReference<String> capturedBody = new AtomicReference<>();
+        StubEmbeddingClient client = new StubEmbeddingClient(1536, capturedBody);
+        List<float[]> vectors = client.embed(List.of("hello", "world"));
+
+        assertEquals(1, vectors.size());
+        JsonObject payload = JsonParser.parseString(capturedBody.get()).getAsJsonObject();
+        assertEquals("stub-model", payload.get("model").getAsString());
+        assertTrue(payload.has("dimensions"), "请求体必须包含 dimensions 参数");
+        assertEquals(1536, payload.get("dimensions").getAsInt());
+        assertEquals(2, payload.getAsJsonArray("input").size());
+    }
+
+    @Test
+    void embedShouldNotSendDimensionsWhenConfiguredZero() {
+        AtomicReference<String> capturedBody = new AtomicReference<>();
+        StubEmbeddingClient client = new StubEmbeddingClient(0, capturedBody);
+        client.embed(List.of("hello"));
+
+        JsonObject payload = JsonParser.parseString(capturedBody.get()).getAsJsonObject();
+        assertFalse(payload.has("dimensions"), "非法维度（<=0）不应携带 dimensions 参数");
+    }
+
+    /**
+     * 打桩嵌入客户端：OkHttp Interceptor 捕获请求体并返回最小合法响应（不新增依赖）。
+     */
+    private static final class StubEmbeddingClient extends AbstractOpenAIStyleEmbeddingClient {
+
+        private StubEmbeddingClient(int dimension, AtomicReference<String> capturedBody) {
+            super("http://stub.local", "", "/v1/embeddings", "stub-model", dimension,
+                    stubHttpClient(capturedBody));
+        }
+
+        @Override
+        public String provider() {
+            return "stub";
+        }
+
+        private static OkHttpClient stubHttpClient(AtomicReference<String> capturedBody) {
+            return new OkHttpClient.Builder().addInterceptor(chain -> {
+                Buffer buffer = new Buffer();
+                chain.request().body().writeTo(buffer);
+                capturedBody.set(buffer.readUtf8());
+                return new Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(ResponseBody.create(
+                                "{\"data\":[{\"index\":0,\"embedding\":[0.1,0.2]}]}",
+                                MediaType.parse("application/json; charset=utf-8")))
+                        .build();
+            }).build();
+        }
     }
 }

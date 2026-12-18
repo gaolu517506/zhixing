@@ -121,6 +121,9 @@ public abstract class AbstractOpenAIStyleEmbeddingClient implements EmbeddingCli
         JsonArray input = new JsonArray();
         texts.forEach(input::add);
         payload.add("input", input);
+        if (dimension > 0) {
+            payload.addProperty("dimensions", dimension);
+        }
 
         Request.Builder builder = new Request.Builder()
                 .url(baseUrl + embeddingsPath)
