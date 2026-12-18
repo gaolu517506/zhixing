@@ -16,16 +16,16 @@
 
 package com.zhixing.knowledge.mq.event;
 
+import java.io.Serializable;
+
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
-import java.io.Serializable;
-
 /**
- * 知识文档分块事件（事务消息载荷）：consumer 依此执行摄取全链；
- * fileBytes 为 base64 文件字节（chunk 模式直传，对象存储集成后演进为引用传递）。
+ * 知识文档分块事件（事务消息载荷）：对象引用形态（ST-6 裁决）——
+ * fileKey 为对象存储（zhixing-sources）中文件 key，消费端经 ObjectStorageClient 读取字节。
  */
 @Data
 @Builder
@@ -48,8 +48,8 @@ public class KnowledgeDocumentChunkEvent implements Serializable {
     /** 文件类型（小写扩展名） */
     private String fileType;
 
-    /** 文件字节（base64） */
-    private String fileBytes;
+    /** 对象存储文件 key（kb-bucket 内） */
+    private String fileKey;
 
     /** 摄取配置 JSON */
     private String ingestionSpec;

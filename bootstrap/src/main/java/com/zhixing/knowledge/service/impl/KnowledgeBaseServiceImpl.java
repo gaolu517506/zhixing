@@ -29,6 +29,8 @@ import com.zhixing.knowledge.dao.mapper.KnowledgeBaseMapper;
 import com.zhixing.knowledge.dao.mapper.KnowledgeChunkMapper;
 import com.zhixing.knowledge.dao.mapper.KnowledgeDocumentMapper;
 import com.zhixing.knowledge.service.KnowledgeBaseService;
+import com.zhixing.rag.config.RagStorageProperties;
+import com.zhixing.rag.core.storage.ObjectStorageClient;
 import com.zhixing.rag.core.vector.VectorStoreAdmin;
 
 import lombok.RequiredArgsConstructor;
@@ -46,6 +48,8 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
     private final KnowledgeDocumentMapper documentMapper;
     private final KnowledgeChunkMapper chunkMapper;
     private final VectorStoreAdmin vectorStoreAdmin;
+    private final ObjectStorageClient objectStorageClient;
+    private final RagStorageProperties storageProperties;
 
     @Override
     public String create(KnowledgeBaseCreateRequest request, String operatorId) {
@@ -92,6 +96,13 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
                 .eq(KnowledgeChunkDO::getKbId, kbId));
         if (entity.getCollectionName() != null && !entity.getCollectionName().isBlank()) {
             vectorStoreAdmin.dropVectorSpace(entity.getCollectionName());
+            try {
+                objectStorageClient.deleteByPrefix(storageProperties.getKbBucket(),
+                        entity.getCollectionName() + "/");
+            } catch (Exception ex) {
+                org.slf4j.LoggerFactory.getLogger(KnowledgeBaseServiceImpl.class)
+                        .warn("知识库对象存储 prefix 清理失败: {}", ex.getMessage());
+            }
         }
     }
 

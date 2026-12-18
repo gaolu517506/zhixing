@@ -16,8 +16,6 @@
 
 package com.zhixing.knowledge.mq;
 
-import java.util.Base64;
-
 import com.zhixing.core.ingest.DocumentRef;
 import com.zhixing.core.ingest.IngestionKernel;
 import com.zhixing.core.ingest.IngestionOutcome;
@@ -28,8 +26,10 @@ import com.zhixing.knowledge.dao.entity.KnowledgeDocumentChunkLogDO;
 import com.zhixing.knowledge.dao.mapper.KnowledgeDocumentChunkLogMapper;
 import com.zhixing.knowledge.mq.event.KnowledgeDocumentChunkEvent;
 import com.zhixing.knowledge.service.KnowledgeDocumentService;
-import com.zhixing.knowledge.support.IngestionSpecCodec;
 import com.zhixing.knowledge.sink.RelationalChunkSink;
+import com.zhixing.knowledge.support.IngestionSpecCodec;
+import com.zhixing.rag.config.RagStorageProperties;
+import com.zhixing.rag.core.storage.ObjectStorageClient;
 import com.zhixing.rag.core.vector.PgVectorStoreService;
 
 import lombok.RequiredArgsConstructor;
@@ -40,10 +40,9 @@ import org.apache.rocketmq.spring.core.RocketMQListener;
 import org.springframework.stereotype.Component;
 
 /**
- * 知识文档分块消费者：事务消息投递后执行摄取全链
- * （状态 RUNNING → 解析/分块/嵌入/写库 → SUCCESS/FAILED），
- * 经 @IdempotentConsume（Redis SET NX + uuid）实现幂等消费；
- * 分块结果走 RelationalChunkSink（关系表）与 PgVectorStoreService（向量表）。
+ * 知识文档分块消费者：从对象存储（kb-bucket）按 event.fileKey 读取原文件字节执行摄取全链
+ * （ST-6 裁决引用形态，不再走 base64）；状态 RUNNING → SUCCESS/FAILED + 分块日志落库；
+ * 经 @IdempotentConsume（keys=docId）幂等消费。
  */
 @Slf4j
 @Component
@@ -60,15 +59,14 @@ public class KnowledgeDocumentChunkConsumer implements RocketMQListener<MessageW
     private final RelationalChunkSink relationalChunkSink;
     private final PgVectorStoreService pgVectorStoreService;
     private final KnowledgeDocumentChunkLogMapper chunkLogMapper;
+    private final ObjectStorageClient objectStorageClient;
+    private final RagStorageProperties storageProperties;
 
     @Override
-    @IdempotentConsume(keyPrefix = "doc-chunk:", key = "#message.keys", keyTimeout = 3600L)
-    @SuppressWarnings("unchecked")
+    @IdempotentConsume(keyPrefix = "doc-chunk:", key = "#message.uuid", keyTimeout = 3600L)
     public void onMessage(MessageWrapper message) {
         // framework-api §8.4：真实链路 body 为 JSON 泛型对象（Map），按字段二次反序列化为事件
         Object rawBody = message.getBody();
-        log.info("分块消息 body 类型={} 摘要={}", rawBody == null ? "null" : rawBody.getClass().getSimpleName(),
-                rawBody == null ? "null" : rawBody.toString().substring(0, Math.min(120, rawBody.toString().length())));
         KnowledgeDocumentChunkEvent event;
         if (rawBody instanceof KnowledgeDocumentChunkEvent typed) {
             event = typed;
@@ -76,7 +74,8 @@ public class KnowledgeDocumentChunkConsumer implements RocketMQListener<MessageW
             event = cn.hutool.json.JSONUtil.toBean(cn.hutool.json.JSONUtil.toJsonStr(rawBody),
                     KnowledgeDocumentChunkEvent.class);
         }
-        log.info("分块消息消费开始 docId={} uuid={}", event.getDocId(), message.getUuid());
+        log.info("分块消息消费开始 docId={} fileKey={} uuid={}", event.getDocId(), event.getFileKey(),
+                message.getUuid());
         documentService.markRunning(event.getDocId());
 
         IngestionSpec spec = IngestionSpecCodec.decode(event.getIngestionSpec());
@@ -90,6 +89,7 @@ public class KnowledgeDocumentChunkConsumer implements RocketMQListener<MessageW
         }
 
         long start = System.currentTimeMillis();
+        byte[] content = loadContent(event);
         IngestionOutcome outcome = ingestionKernel.ingest(
                 DocumentRef.builder()
                         .kbId(event.getKbId())
@@ -98,7 +98,7 @@ public class KnowledgeDocumentChunkConsumer implements RocketMQListener<MessageW
                         .collectionName(event.getCollectionName())
                         .fileType(event.getFileType())
                         .build(),
-                Base64.getDecoder().decode(event.getFileBytes()),
+                content,
                 spec,
                 pgVectorStoreService,
                 relationalChunkSink);
@@ -110,8 +110,15 @@ public class KnowledgeDocumentChunkConsumer implements RocketMQListener<MessageW
             return;
         }
         documentService.markSuccess(event.getDocId(), outcome.getChunkCount());
-        log.info("分块消息消费完成 docId={} chunkCount={} 总耗时={}ms",
-                event.getDocId(), outcome.getChunkCount(), outcome.getTotalDuration());
+        log.info("分块消息消费完成 docId={} chunkCount={} 总耗时={}ms", event.getDocId(),
+                outcome.getChunkCount(), outcome.getTotalDuration());
+    }
+
+    private byte[] loadContent(KnowledgeDocumentChunkEvent event) {
+        if (event.getFileKey() == null || event.getFileKey().isBlank()) {
+            throw new IllegalStateException("分块事件缺少 fileKey（对象存储引用）: docId=" + event.getDocId());
+        }
+        return objectStorageClient.getObject(storageProperties.getKbBucket(), event.getFileKey());
     }
 
     private void persistChunkLog(KnowledgeDocumentChunkEvent event, IngestionSpec spec,

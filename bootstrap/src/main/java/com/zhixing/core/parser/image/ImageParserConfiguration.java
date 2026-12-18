@@ -16,12 +16,18 @@
 
 package com.zhixing.core.parser.image;
 
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
+
+import com.zhixing.infra.vlm.VlmService;
+
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 /**
- * 图片解析装配：注册 ImageParseProperties 绑定；
- * ImageVlmDescriber 的真实 VLM 实现随 infra-ai 合流接入，未合流期由 StubImageVlmDescriber 打桩。
+ * 图片解析装配：ImageParseProperties 绑定 + ImageVlmDescriber 真实 VLM 适配器
+ * （图片字节转 data URL + descriptionPrompt 调 VlmService.describe；冻结接口无 max-tokens 参数，
+ * max-output-tokens 仅保留为属性配置）。
  */
 @Configuration
 public class ImageParserConfiguration {
@@ -40,12 +46,45 @@ public class ImageParserConfiguration {
     }
 
     /**
-     * VLM 打桩实现：返回占位描述文本（结构完整、不外呼），
-     * infra-ai 合流后替换为真实 VLM 客户端实现。
+     * 真实 VLM 适配器：图片字节转 data URL（PNG/JPEG/SVG/GIF 魔数嗅探）+ 提示词调 VlmService。
      */
     @Bean
-    public ImageVlmDescriber stubImageVlmDescriber() {
-        return (content, prompt, maxOutputTokens) ->
-                "（图片内容待 VLM 服务接入后转写；本占位描述用于摄取链路验证。）";
+    public ImageVlmDescriber imageVlmDescriber(VlmService vlmService) {
+        return (content, descriptionPrompt, maxOutputTokens) -> {
+            String prompt = descriptionPrompt == null || descriptionPrompt.isBlank()
+                    ? "请描述这张图片的内容" : descriptionPrompt;
+            String dataUrl = toDataUrl(content);
+            return vlmService.describe(prompt, dataUrl);
+        };
+    }
+
+    /**
+     * 图片字节转 data URL（按魔数识别 MIME）。
+     */
+    static String toDataUrl(byte[] content) {
+        String mime = detectMime(content);
+        String base64 = Base64.getEncoder().encodeToString(content == null ? new byte[0] : content);
+        return "data:" + mime + ";base64," + base64;
+    }
+
+    static String detectMime(byte[] content) {
+        if (content == null || content.length == 0) {
+            return "image/png";
+        }
+        if (content.length >= 8 && (content[0] & 0xFF) == 0x89 && content[1] == 0x50
+                && content[2] == 0x4E && content[3] == 0x47) {
+            return "image/png";
+        }
+        if (content.length >= 2 && (content[0] & 0xFF) == 0xFF && (content[1] & 0xFF) == 0xD8) {
+            return "image/jpeg";
+        }
+        if (content.length >= 4 && content[0] == 'G' && content[1] == 'I' && content[2] == 'F') {
+            return "image/gif";
+        }
+        String head = new String(content, 0, Math.min(content.length, 256), StandardCharsets.UTF_8).trim();
+        if (head.startsWith("<svg") || head.startsWith("<?xml") || head.startsWith("<SVG")) {
+            return "image/svg+xml";
+        }
+        return "image/png";
     }
 }

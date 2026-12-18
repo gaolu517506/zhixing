@@ -17,13 +17,8 @@
 package com.zhixing.knowledge.service.impl;
 
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Base64;
-import java.util.Date;
 import java.util.List;
-import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 
 import com.baomidou.mybatisplus.core.metadata.IPage;
@@ -31,6 +26,8 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.zhixing.framework.distributedid.CustomIdentifierGenerator;
 import com.zhixing.framework.mq.producer.MessageQueueProducer;
+import com.zhixing.ingestion.dao.entity.IngestionPipelineDO;
+import com.zhixing.ingestion.dao.mapper.IngestionPipelineMapper;
 import com.zhixing.knowledge.controller.request.KnowledgeDocumentUpdateRequest;
 import com.zhixing.knowledge.controller.request.KnowledgeDocumentUploadRequest;
 import com.zhixing.knowledge.controller.vo.KnowledgeDocumentChunkLogVO;
@@ -48,6 +45,8 @@ import com.zhixing.knowledge.enums.DocumentStatus;
 import com.zhixing.knowledge.enums.SourceType;
 import com.zhixing.knowledge.mq.event.KnowledgeDocumentChunkEvent;
 import com.zhixing.knowledge.service.KnowledgeDocumentService;
+import com.zhixing.rag.config.RagStorageProperties;
+import com.zhixing.rag.core.storage.ObjectStorageClient;
 import com.zhixing.rag.core.vector.VectorStoreService;
 
 import lombok.RequiredArgsConstructor;
@@ -58,8 +57,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 
 /**
- * 知识库文档服务实现：上传走 RocketMQ 事务消息异步分块；补全查询/更新/删除/启停/
- * 分块日志/预览/下载；上传字节落本机临时目录供预览与流式下载。
+ * 知识库文档服务实现：上传先落对象存储 kb-bucket（key = collectionName/docId/fileName），
+ * 事务消息仅携带对象引用 fileKey（消费端经 ObjectStorageClient 读字节）；
+ * preview/file 从对象存储读；删除联动清理对象与向量；chunkLogs 回填 pipelineName。
  */
 @Slf4j
 @Service
@@ -77,6 +77,9 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
     private final KnowledgeDocumentChunkLogMapper chunkLogMapper;
     private final KnowledgeChunkMapper chunkMapper;
     private final VectorStoreService vectorStoreService;
+    private final ObjectStorageClient objectStorageClient;
+    private final RagStorageProperties storageProperties;
+    private final IngestionPipelineMapper pipelineMapper;
 
     @Override
     public KnowledgeDocumentVO upload(String kbId, KnowledgeDocumentUploadRequest request, MultipartFile file,
@@ -100,8 +103,8 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
                     .docName(fileName)
                     .enabled(1)
                     .chunkCount(0)
-                    .fileUrl("/local/" + kbId + "/" + fileName)
                     .fileType(fileType)
+                    .fileSize((long) content.length)
                     .processMode(request.getProcessMode() == null ? "chunk" : request.getProcessMode())
                     .status(DocumentStatus.PENDING.name().toLowerCase())
                     .sourceType(request.getSourceType() == null
@@ -115,6 +118,10 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
                     .updatedBy(operatorId)
                     .build();
             document.setId(identifierGenerator.nextUUID(document));
+            String fileKey = knowledgeBase.getCollectionName() + "/" + document.getId() + "/" + fileName;
+            objectStorageClient.putObject(storageProperties.getKbBucket(), fileKey, content,
+                    file.getContentType());
+            document.setFileUrl(fileKey);
 
             KnowledgeDocumentChunkEvent event = KnowledgeDocumentChunkEvent.builder()
                     .docId(document.getId())
@@ -122,7 +129,7 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
                     .collectionName(knowledgeBase.getCollectionName())
                     .docName(document.getDocName())
                     .fileType(fileType)
-                    .fileBytes(Base64.getEncoder().encodeToString(content))
+                    .fileKey(fileKey)
                     .ingestionSpec(request.getIngestionSpec())
                     .operatorId(operatorId)
                     .build();
@@ -132,10 +139,10 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
                     tx -> {
                         documentMapper.insert(document);
                         docIdRef.set(document.getId());
-                        log.info("本地事务提交：文档行已插入 docId={} status=PENDING", document.getId());
+                        log.info("本地事务提交：文档行已插入 docId={} status=PENDING fileKey={}",
+                                document.getId(), fileKey);
                     });
             document.setId(docIdRef.get());
-            saveLocalFile(document.getId(), content);
             return toVo(document);
         } catch (IllegalArgumentException ex) {
             throw ex;
@@ -157,6 +164,7 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
                 .collectionName(knowledgeBase == null ? "default" : knowledgeBase.getCollectionName())
                 .docName(document.getDocName())
                 .fileType(document.getFileType())
+                .fileKey(document.getFileUrl())
                 .ingestionSpec(document.getIngestionSpec())
                 .operatorId(operatorId)
                 .build();
@@ -214,6 +222,13 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
         if (base != null && base.getCollectionName() != null) {
             vectorStoreService.deleteByDocument(com.zhixing.core.chunk.model.ChunkMetadata.builder()
                     .docId(docId).collectionName(base.getCollectionName()).build());
+        }
+        if (document.getFileUrl() != null && !document.getFileUrl().isBlank()) {
+            try {
+                objectStorageClient.deleteObject(storageProperties.getKbBucket(), document.getFileUrl());
+            } catch (Exception ex) {
+                log.warn("删除文档对象存储清理失败: {}", ex.getMessage());
+            }
         }
     }
 
@@ -295,30 +310,37 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
                 Wrappers.<KnowledgeDocumentChunkLogDO>lambdaQuery()
                         .eq(KnowledgeDocumentChunkLogDO::getDocId, docId)
                         .orderByDesc(KnowledgeDocumentChunkLogDO::getCreateTime));
-        return page.convert(log -> KnowledgeDocumentChunkLogVO.builder()
-                .id(log.getId())
-                .docId(log.getDocId())
-                .status(log.getStatus())
-                .processMode(log.getProcessMode())
-                .parseProfile(log.getParseProfile())
-                .pipelineId(log.getPipelineId())
-                .extractDuration(log.getExtractDuration())
-                .chunkDuration(log.getChunkDuration())
-                .embedDuration(log.getEmbedDuration())
-                .persistDuration(log.getPersistDuration())
-                .totalDuration(log.getTotalDuration())
-                .chunkCount(log.getChunkCount())
-                .errorMessage(log.getErrorMessage())
-                .startTime(log.getStartTime())
-                .endTime(log.getEndTime())
-                .createTime(log.getCreateTime())
-                .build());
+        return page.convert(log -> {
+            String pipelineName = null;
+            if (log.getPipelineId() != null && !log.getPipelineId().isBlank()) {
+                IngestionPipelineDO pipeline = pipelineMapper.selectById(log.getPipelineId());
+                pipelineName = pipeline == null ? null : pipeline.getName();
+            }
+            return KnowledgeDocumentChunkLogVO.builder()
+                    .id(log.getId())
+                    .docId(log.getDocId())
+                    .status(log.getStatus())
+                    .processMode(log.getProcessMode())
+                    .parseProfile(log.getParseProfile())
+                    .pipelineId(log.getPipelineId())
+                    .pipelineName(pipelineName)
+                    .extractDuration(log.getExtractDuration())
+                    .chunkDuration(log.getChunkDuration())
+                    .embedDuration(log.getEmbedDuration())
+                    .persistDuration(log.getPersistDuration())
+                    .totalDuration(log.getTotalDuration())
+                    .chunkCount(log.getChunkCount())
+                    .errorMessage(log.getErrorMessage())
+                    .startTime(log.getStartTime())
+                    .endTime(log.getEndTime())
+                    .createTime(log.getCreateTime())
+                    .build();
+        });
     }
 
     @Override
     public String preview(String docId) {
-        byte[] bytes = fileContent(docId);
-        return new String(bytes, StandardCharsets.UTF_8);
+        return new String(fileContent(docId), StandardCharsets.UTF_8);
     }
 
     @Override
@@ -327,26 +349,10 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
         if (document == null) {
             throw new IllegalArgumentException("文档不存在: " + docId);
         }
-        Path path = localFilePath(docId);
-        try {
-            return Files.exists(path) ? Files.readAllBytes(path) : new byte[0];
-        } catch (Exception ex) {
-            throw new IllegalStateException("文档文件读取失败: " + ex.getMessage(), ex);
+        if (document.getFileUrl() == null || document.getFileUrl().isBlank()) {
+            return new byte[0];
         }
-    }
-
-    private void saveLocalFile(String docId, byte[] content) {
-        try {
-            Path path = localFilePath(docId);
-            Files.createDirectories(path.getParent());
-            Files.write(path, content);
-        } catch (Exception ex) {
-            log.warn("上传文件本地落盘失败（不阻断主链路）: {}", ex.getMessage());
-        }
-    }
-
-    private Path localFilePath(String docId) {
-        return Path.of(System.getProperty("java.io.tmpdir"), "zhixing-files", docId);
+        return objectStorageClient.getObject(storageProperties.getKbBucket(), document.getFileUrl());
     }
 
     private KnowledgeDocumentVO toVo(KnowledgeDocumentDO document) {
