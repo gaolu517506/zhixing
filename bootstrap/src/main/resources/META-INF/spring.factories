@@ -1,0 +1,2 @@
+org.springframework.boot.env.EnvironmentPostProcessor=com.zhixing.rag.config.validation.RetrievalConfigEnvironmentPostProcessor
+org.springframework.boot.diagnostics.FailureAnalyzer=com.zhixing.rag.config.validation.RetrievalConfigFailureAnalyzer

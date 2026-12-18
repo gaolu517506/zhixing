@@ -1,0 +1,3 @@
+-- queue_claim_atomic.lua 占位（ST-2 集成地基）
+-- 全文已冻结于 config.md 附录 A（v1.0.2），按车道分工由窗口 7 施工时逐字落盘；
+-- 消费点 rag/service/ratelimit/FairDistributedRateLimiter（窗口 7 交付）。
