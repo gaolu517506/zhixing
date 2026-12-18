@@ -1,4 +1,4 @@
-# 知行配置契约（config · v1.0.2）
+# 知行配置契约（config · v1.0.3）
 
 > 本契约为知行全部配置的冻结规格：application.yaml 逐 key（含默认值与注释语义）、环境变量清单、依赖坐标总表、各模块资源文件。装配实现以本契约为唯一依据，不得自行发明配置项。
 > 品牌值说明：`rag.*` 键族属对外契约逐字保留；带品牌前缀的顶层开关段统一以 `zhixing` 为前缀段（键结构不变）；供应商清单基线 = 百炼 / SiliconFlow / DeepSeek / 智谱 四家（OpenAI 兼容协议）。
@@ -172,6 +172,8 @@ ai:
         dimension: ${rag.default.dimension}     # 1536
         priority: 2
 ```
+
+- **维度语义（v1.0.3 裁决）**：候选 `dimension` 既是 `RoutingEmbeddingService` 的输出维度断言值，也是嵌入请求参数——OpenAI 兼容嵌入请求体必须携带 `"dimensions": <candidate.dimension>`（MRL 降维）。SiliconFlow `Qwen/Qwen3-Embedding-8B` 不传 `dimensions` 默认返回 4096 维、百炼 `text-embedding-v4` 默认 1024 维，均与契约钉死 1536 冲突；客户端构造已收 `dimension`，请求体按正维度值补齐该字段。
 
 ### 5.6 ai.rerank
 
@@ -560,4 +562,4 @@ redis.call('DEL', entryPrefix .. requestId)
 return {1, score}
 ````
 
-> 状态：已冻结 v1.0.2。变更须经主控仲裁后更新版本号并广播全部轨道。
+> 状态：已冻结 v1.0.3（v1.0.3 变更：§5.5 维度语义补充——嵌入请求体必须携带 `dimensions` 参数）。变更须经主控仲裁后更新版本号并广播全部轨道。
