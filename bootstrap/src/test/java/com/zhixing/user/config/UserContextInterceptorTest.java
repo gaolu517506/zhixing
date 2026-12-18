@@ -19,24 +19,29 @@ package com.zhixing.user.config;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
 import org.springframework.http.HttpMethod;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
 
 import com.zhixing.framework.context.LoginUser;
 import com.zhixing.framework.context.UserContext;
+import com.zhixing.user.dao.entity.UserDO;
 import com.zhixing.user.dao.mapper.UserMapper;
 
+import cn.dev33.satoken.stp.StpUtil;
 import jakarta.servlet.DispatcherType;
 
 /**
- * 用户上下文拦截器单元测试：ASYNC/OPTIONS 跳过（不触库）、afterCompletion 清理 ThreadLocal。
- * 登录态装填路径依赖 Sa-Token Web 上下文，由 #23 集成测试覆盖。
+ * 用户上下文拦截器单元测试：ASYNC/OPTIONS 跳过（不触库）、登录态装填 UserContext（含默认头像回落）、
+ * afterCompletion 清理 ThreadLocal。
  */
 class UserContextInterceptorTest {
 
@@ -77,6 +82,45 @@ class UserContextInterceptorTest {
 
         assertThat(passed).isTrue();
         verify(userMapper, never()).selectById(any(String.class));
+    }
+
+    @Test
+    void preHandleFillsUserContextFromLoginId() {
+        UserDO user = UserDO.builder()
+                .id("u-1")
+                .username("alice")
+                .role("user")
+                .avatar("https://cdn.example/avatar.png")
+                .build();
+        when(userMapper.selectById("u-1")).thenReturn(user);
+
+        try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsString).thenReturn("u-1");
+
+            boolean passed = interceptor.preHandle(new MockHttpServletRequest(), new MockHttpServletResponse(), null);
+
+            assertThat(passed).isTrue();
+            LoginUser ctx = UserContext.get();
+            assertThat(ctx).isNotNull();
+            assertThat(ctx.getUserId()).isEqualTo("u-1");
+            assertThat(ctx.getUsername()).isEqualTo("alice");
+            assertThat(ctx.getRole()).isEqualTo("user");
+            assertThat(ctx.getAvatar()).isEqualTo("https://cdn.example/avatar.png");
+        }
+    }
+
+    @Test
+    void preHandleFallsBackToDefaultAvatarWhenAvatarBlank() {
+        UserDO user = UserDO.builder().id("u-2").username("bob").role("user").avatar("  ").build();
+        when(userMapper.selectById("u-2")).thenReturn(user);
+
+        try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getLoginIdAsString).thenReturn("u-2");
+
+            interceptor.preHandle(new MockHttpServletRequest(), new MockHttpServletResponse(), null);
+
+            assertThat(UserContext.get().getAvatar()).isEqualTo(UserContextInterceptor.DEFAULT_AVATAR);
+        }
     }
 
     @Test

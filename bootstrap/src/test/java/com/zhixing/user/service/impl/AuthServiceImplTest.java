@@ -20,19 +20,23 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.when;
 
 import org.junit.jupiter.api.Test;
+import org.mockito.MockedStatic;
 
 import com.zhixing.framework.exception.ClientException;
 import com.zhixing.user.controller.request.LoginRequest;
+import com.zhixing.user.controller.vo.LoginVO;
 import com.zhixing.user.dao.entity.UserDO;
 import com.zhixing.user.dao.mapper.UserMapper;
 
+import cn.dev33.satoken.stp.StpUtil;
 import cn.hutool.crypto.digest.BCrypt;
 
 /**
- * 认证服务单元测试：登录失败路径统一 A000001（成功路径的 Sa-Token 会话签发由拦截器链票集成覆盖）。
+ * 认证服务单元测试：登录成功签发会话（StpUtil 静态打桩）/ 登录失败统一 A000001 / 登出清会话。
  */
 class AuthServiceImplTest {
 
@@ -45,6 +49,40 @@ class AuthServiceImplTest {
         request.setUsername(username);
         request.setPassword(password);
         return request;
+    }
+
+    @Test
+    void loginSuccessSignsTokenAndReturnsLoginVO() {
+        UserDO user = UserDO.builder()
+                .id("2001523723396308993")
+                .username("admin")
+                .password(BCrypt.hashpw("admin", BCrypt.gensalt()))
+                .role("admin")
+                .avatar("https://cdn.example/avatar.png")
+                .build();
+        when(userMapper.selectOne(any())).thenReturn(user);
+
+        try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
+            stp.when(StpUtil::getTokenValue).thenReturn("token-uuid-1");
+
+            LoginVO vo = authService.login(login("admin", "admin"));
+
+            assertThat(vo.getUserId()).isEqualTo("2001523723396308993");
+            assertThat(vo.getRole()).isEqualTo("admin");
+            assertThat(vo.getToken()).isEqualTo("token-uuid-1");
+            assertThat(vo.getAvatar()).isEqualTo("https://cdn.example/avatar.png");
+            // 登录会话以用户 ID 签发
+            stp.verify(() -> StpUtil.login("2001523723396308993"));
+        }
+    }
+
+    @Test
+    void logoutClearsSession() {
+        try (MockedStatic<StpUtil> stp = mockStatic(StpUtil.class)) {
+            authService.logout();
+
+            stp.verify(StpUtil::logout);
+        }
     }
 
     @Test
