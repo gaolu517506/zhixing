@@ -56,12 +56,12 @@ public class IntentTreeController {
 
     @PostMapping
     public Result<String> create(@RequestBody IntentNodeCreateRequest request) {
-        return Results.success(intentTreeService.create(request, "admin"));
+        return Results.success(intentTreeService.create(request));
     }
 
     @PutMapping("/{id}")
     public void update(@PathVariable("id") String id, @RequestBody IntentNodeUpdateRequest request) {
-        intentTreeService.update(id, request, "admin");
+        intentTreeService.update(id, request);
     }
 
     @DeleteMapping("/{id}")

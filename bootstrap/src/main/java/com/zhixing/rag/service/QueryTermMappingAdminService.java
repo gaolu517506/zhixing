@@ -18,21 +18,22 @@ package com.zhixing.rag.service;
 
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.zhixing.rag.controller.request.QueryTermMappingCreateRequest;
+import com.zhixing.rag.controller.request.QueryTermMappingPageRequest;
 import com.zhixing.rag.controller.request.QueryTermMappingUpdateRequest;
 import com.zhixing.rag.controller.vo.QueryTermMappingVO;
 
 /**
- * 词映射管理服务契约（endpoints.md §7）。
+ * 词映射管理服务契约（endpoints.md §7）：操作人由服务层从登录上下文取（UserContext）。
  */
 public interface QueryTermMappingAdminService {
 
-    IPage<QueryTermMappingVO> page(int current, int size, String keyword);
+    IPage<QueryTermMappingVO> page(QueryTermMappingPageRequest request);
 
     QueryTermMappingVO getById(String id);
 
-    String create(QueryTermMappingCreateRequest request, String operatorId);
+    String create(QueryTermMappingCreateRequest request);
 
-    void update(String id, QueryTermMappingUpdateRequest request, String operatorId);
+    void update(String id, QueryTermMappingUpdateRequest request);
 
     void delete(String id);
 }

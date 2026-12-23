@@ -21,6 +21,7 @@ import com.zhixing.framework.convention.Result;
 import com.zhixing.framework.web.Results;
 import com.zhixing.knowledge.controller.request.KnowledgeChunkBatchRequest;
 import com.zhixing.knowledge.controller.request.KnowledgeChunkCreateRequest;
+import com.zhixing.knowledge.controller.request.KnowledgeChunkPageRequest;
 import com.zhixing.knowledge.controller.request.KnowledgeChunkUpdateRequest;
 import com.zhixing.knowledge.controller.vo.KnowledgeChunkVO;
 import com.zhixing.knowledge.service.KnowledgeChunkService;
@@ -52,23 +53,21 @@ public class KnowledgeChunkController {
 
     @GetMapping
     public Result<IPage<KnowledgeChunkVO>> page(@PathVariable("doc-id") String docId,
-                                                @RequestParam(value = "current", defaultValue = "1") int current,
-                                                @RequestParam(value = "size", defaultValue = "10") int size,
-                                                @RequestParam(value = "enabled", required = false) Integer enabled) {
-        return Results.success(chunkService.page(docId, current, size, enabled));
+                                                KnowledgeChunkPageRequest request) {
+        return Results.success(chunkService.page(docId, request));
     }
 
     @PostMapping
     public Result<KnowledgeChunkVO> create(@PathVariable("doc-id") String docId,
                                            @RequestBody KnowledgeChunkCreateRequest request) {
-        return Results.success(chunkService.create(docId, request, "admin"));
+        return Results.success(chunkService.create(docId, request));
     }
 
     @PutMapping("/{chunk-id}")
     public Result<Void> update(@PathVariable("doc-id") String docId,
                                @PathVariable("chunk-id") String chunkId,
                                @RequestBody KnowledgeChunkUpdateRequest request) {
-        chunkService.update(docId, chunkId, request, "admin");
+        chunkService.update(docId, chunkId, request);
         return Results.success(null);
     }
 
@@ -83,7 +82,7 @@ public class KnowledgeChunkController {
     public Result<Void> enable(@PathVariable("doc-id") String docId,
                                @PathVariable("chunk-id") String chunkId,
                                @RequestParam("value") boolean value) {
-        chunkService.enable(docId, chunkId, value, "admin");
+        chunkService.enable(docId, chunkId, value);
         return Results.success(null);
     }
 
@@ -91,7 +90,7 @@ public class KnowledgeChunkController {
     public Result<Void> batchEnable(@PathVariable("doc-id") String docId,
                                     @RequestParam("value") boolean value,
                                     @RequestBody(required = false) KnowledgeChunkBatchRequest request) {
-        chunkService.batchEnable(docId, value, request, "admin");
+        chunkService.batchEnable(docId, value, request);
         return Results.success(null);
     }
 }

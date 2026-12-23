@@ -20,6 +20,7 @@ import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.zhixing.framework.convention.Result;
 import com.zhixing.framework.web.Results;
 import com.zhixing.rag.controller.request.QueryTermMappingCreateRequest;
+import com.zhixing.rag.controller.request.QueryTermMappingPageRequest;
 import com.zhixing.rag.controller.request.QueryTermMappingUpdateRequest;
 import com.zhixing.rag.controller.vo.QueryTermMappingVO;
 import com.zhixing.rag.service.QueryTermMappingAdminService;
@@ -49,11 +50,8 @@ public class QueryTermMappingController {
     private final QueryTermMappingAdminService mappingService;
 
     @GetMapping
-    public Result<IPage<QueryTermMappingVO>> page(
-            @RequestParam(value = "current", defaultValue = "1") int current,
-            @RequestParam(value = "size", defaultValue = "10") int size,
-            @RequestParam(value = "keyword", required = false) String keyword) {
-        return Results.success(mappingService.page(current, size, keyword));
+    public Result<IPage<QueryTermMappingVO>> page(QueryTermMappingPageRequest request) {
+        return Results.success(mappingService.page(request));
     }
 
     @GetMapping("/{id}")
@@ -63,13 +61,13 @@ public class QueryTermMappingController {
 
     @PostMapping
     public Result<String> create(@RequestBody QueryTermMappingCreateRequest request) {
-        return Results.success(mappingService.create(request, "admin"));
+        return Results.success(mappingService.create(request));
     }
 
     @PutMapping("/{id}")
     public Result<Void> update(@PathVariable("id") String id,
                                @RequestBody QueryTermMappingUpdateRequest request) {
-        mappingService.update(id, request, "admin");
+        mappingService.update(id, request);
         return Results.success(null);
     }
 

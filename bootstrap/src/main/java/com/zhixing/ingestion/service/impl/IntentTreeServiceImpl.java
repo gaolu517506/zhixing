@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.zhixing.framework.context.UserContext;
 import com.zhixing.ingestion.service.IntentTreeService;
 import com.zhixing.rag.controller.request.IntentNodeBatchRequest;
 import com.zhixing.rag.controller.request.IntentNodeCreateRequest;
@@ -66,7 +67,7 @@ public class IntentTreeServiceImpl implements IntentTreeService {
     }
 
     @Override
-    public String create(IntentNodeCreateRequest request, String operatorId) {
+    public String create(IntentNodeCreateRequest request) {
         if (request.getName() == null || request.getName().isBlank()) {
             throw new IllegalArgumentException("节点名称必填");
         }
@@ -87,15 +88,15 @@ public class IntentTreeServiceImpl implements IntentTreeService {
                 .promptSnippet(request.getPromptSnippet())
                 .promptTemplate(request.getPromptTemplate())
                 .paramPromptTemplate(request.getParamPromptTemplate())
-                .createBy(operatorId)
-                .updateBy(operatorId)
+                .createBy(UserContext.getUsername())
+                .updateBy(UserContext.getUsername())
                 .build();
         intentNodeMapper.insert(entity);
         return entity.getId();
     }
 
     @Override
-    public void update(String id, IntentNodeUpdateRequest request, String operatorId) {
+    public void update(String id, IntentNodeUpdateRequest request) {
         IntentNodeDO entity = intentNodeMapper.selectById(id);
         if (entity == null) {
             throw new IllegalArgumentException("意图节点不存在: " + id);
@@ -114,7 +115,7 @@ public class IntentTreeServiceImpl implements IntentTreeService {
         if (request.getPromptSnippet() != null) entity.setPromptSnippet(request.getPromptSnippet());
         if (request.getPromptTemplate() != null) entity.setPromptTemplate(request.getPromptTemplate());
         if (request.getParamPromptTemplate() != null) entity.setParamPromptTemplate(request.getParamPromptTemplate());
-        entity.setUpdateBy(operatorId);
+        entity.setUpdateBy(UserContext.getUsername());
         intentNodeMapper.updateById(entity);
     }
 

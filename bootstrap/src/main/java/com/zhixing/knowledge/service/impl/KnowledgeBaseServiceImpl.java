@@ -19,7 +19,9 @@ package com.zhixing.knowledge.service.impl;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.zhixing.framework.context.UserContext;
 import com.zhixing.knowledge.controller.request.KnowledgeBaseCreateRequest;
+import com.zhixing.knowledge.controller.request.KnowledgeBasePageRequest;
 import com.zhixing.knowledge.controller.request.KnowledgeBaseUpdateRequest;
 import com.zhixing.knowledge.controller.vo.KnowledgeBaseVO;
 import com.zhixing.knowledge.dao.entity.KnowledgeBaseDO;
@@ -52,7 +54,7 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
     private final RagStorageProperties storageProperties;
 
     @Override
-    public String create(KnowledgeBaseCreateRequest request, String operatorId) {
+    public String create(KnowledgeBaseCreateRequest request) {
         if (request.getName() == null || request.getName().isBlank()) {
             throw new IllegalArgumentException("知识库名称必填");
         }
@@ -60,15 +62,15 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
                 .name(request.getName())
                 .embeddingModel(request.getEmbeddingModel())
                 .collectionName(request.getCollectionName())
-                .createdBy(operatorId)
-                .updatedBy(operatorId)
+                .createdBy(UserContext.getUsername())
+                .updatedBy(UserContext.getUsername())
                 .build();
         baseMapper.insert(entity);
         return entity.getId();
     }
 
     @Override
-    public void update(String kbId, KnowledgeBaseUpdateRequest request, String operatorId) {
+    public void update(String kbId, KnowledgeBaseUpdateRequest request) {
         KnowledgeBaseDO entity = baseMapper.selectById(kbId);
         if (entity == null) {
             throw new IllegalArgumentException("知识库不存在: " + kbId);
@@ -79,7 +81,7 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
         if (request.getEmbeddingModel() != null) {
             entity.setEmbeddingModel(request.getEmbeddingModel());
         }
-        entity.setUpdatedBy(operatorId);
+        entity.setUpdatedBy(UserContext.getUsername());
         baseMapper.updateById(entity);
     }
 
@@ -113,10 +115,11 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
     }
 
     @Override
-    public IPage<KnowledgeBaseVO> page(int current, int size, String name) {
-        Page<KnowledgeBaseDO> page = baseMapper.selectPage(new Page<>(current, size),
+    public IPage<KnowledgeBaseVO> page(KnowledgeBasePageRequest request) {
+        Page<KnowledgeBaseDO> page = baseMapper.selectPage(new Page<>(request.getCurrent(), request.getSize()),
                 Wrappers.<KnowledgeBaseDO>lambdaQuery()
-                        .like(name != null && !name.isBlank(), KnowledgeBaseDO::getName, name)
+                        .like(request.getName() != null && !request.getName().isBlank(),
+                                KnowledgeBaseDO::getName, request.getName())
                         .orderByDesc(KnowledgeBaseDO::getCreateTime));
         return page.convert(this::toVo);
     }

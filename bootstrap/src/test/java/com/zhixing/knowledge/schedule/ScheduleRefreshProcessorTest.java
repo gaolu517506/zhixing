@@ -20,6 +20,7 @@ import com.zhixing.core.ingest.IngestionKernel;
 import com.zhixing.core.ingest.IngestionOutcome;
 import com.zhixing.ingestion.strategy.fetcher.FetchResult;
 import com.zhixing.ingestion.strategy.fetcher.HttpUrlFetcher;
+import com.zhixing.knowledge.config.KnowledgeScheduleProperties;
 import com.zhixing.knowledge.dao.entity.KnowledgeDocumentDO;
 import com.zhixing.knowledge.dao.entity.KnowledgeDocumentScheduleDO;
 import com.zhixing.knowledge.dao.mapper.KnowledgeBaseMapper;

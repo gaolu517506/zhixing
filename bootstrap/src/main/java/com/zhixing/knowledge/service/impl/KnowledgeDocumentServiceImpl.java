@@ -24,10 +24,12 @@ import java.util.concurrent.atomic.AtomicReference;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.zhixing.framework.context.UserContext;
 import com.zhixing.framework.distributedid.CustomIdentifierGenerator;
 import com.zhixing.framework.mq.producer.MessageQueueProducer;
 import com.zhixing.ingestion.dao.entity.IngestionPipelineDO;
 import com.zhixing.ingestion.dao.mapper.IngestionPipelineMapper;
+import com.zhixing.knowledge.controller.request.KnowledgeDocumentPageRequest;
 import com.zhixing.knowledge.controller.request.KnowledgeDocumentUpdateRequest;
 import com.zhixing.knowledge.controller.request.KnowledgeDocumentUploadRequest;
 import com.zhixing.knowledge.controller.vo.KnowledgeDocumentChunkLogVO;
@@ -44,6 +46,7 @@ import com.zhixing.knowledge.dao.mapper.KnowledgeDocumentMapper;
 import com.zhixing.knowledge.enums.DocumentStatus;
 import com.zhixing.knowledge.enums.SourceType;
 import com.zhixing.knowledge.mq.event.KnowledgeDocumentChunkEvent;
+import com.zhixing.knowledge.service.KnowledgeDocumentScheduleService;
 import com.zhixing.knowledge.service.KnowledgeDocumentService;
 import com.zhixing.rag.config.RagStorageProperties;
 import com.zhixing.rag.core.storage.ObjectStorageClient;
@@ -80,10 +83,10 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
     private final ObjectStorageClient objectStorageClient;
     private final RagStorageProperties storageProperties;
     private final IngestionPipelineMapper pipelineMapper;
+    private final KnowledgeDocumentScheduleService scheduleService;
 
     @Override
-    public KnowledgeDocumentVO upload(String kbId, KnowledgeDocumentUploadRequest request, MultipartFile file,
-                                      String operatorId) {
+    public KnowledgeDocumentVO upload(String kbId, KnowledgeDocumentUploadRequest request, MultipartFile file) {
         KnowledgeBaseDO knowledgeBase = baseMapper.selectById(kbId);
         if (knowledgeBase == null) {
             throw new IllegalArgumentException("知识库不存在: " + kbId);
@@ -114,8 +117,8 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
                     .scheduleCron(request.getScheduleCron())
                     .ingestionSpec(request.getIngestionSpec())
                     .pipelineId(request.getPipelineId())
-                    .createdBy(operatorId)
-                    .updatedBy(operatorId)
+                    .createdBy(UserContext.getUsername())
+                    .updatedBy(UserContext.getUsername())
                     .build();
             document.setId(identifierGenerator.nextUUID(document));
             String fileKey = knowledgeBase.getCollectionName() + "/" + document.getId() + "/" + fileName;
@@ -131,7 +134,7 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
                     .fileType(fileType)
                     .fileKey(fileKey)
                     .ingestionSpec(request.getIngestionSpec())
-                    .operatorId(operatorId)
+                    .operatorId(UserContext.getUsername())
                     .build();
 
             AtomicReference<String> docIdRef = new AtomicReference<>();
@@ -152,7 +155,7 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
     }
 
     @Override
-    public void triggerChunk(String docId, String operatorId) {
+    public void triggerChunk(String docId) {
         KnowledgeDocumentDO document = documentMapper.selectById(docId);
         if (document == null) {
             throw new IllegalArgumentException("文档不存在: " + docId);
@@ -166,10 +169,11 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
                 .fileType(document.getFileType())
                 .fileKey(document.getFileUrl())
                 .ingestionSpec(document.getIngestionSpec())
-                .operatorId(operatorId)
+                .operatorId(UserContext.getUsername())
                 .build();
         document.setStatus(DocumentStatus.PENDING.name().toLowerCase());
         documentMapper.updateById(document);
+        scheduleService.upsertSchedule(documentMapper.selectById(docId));
         messageQueueProducer.send(CHUNK_TOPIC, docId, "文档重分块", event);
     }
 
@@ -218,6 +222,7 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
         }
         documentMapper.deleteById(docId);
         chunkMapper.delete(Wrappers.<KnowledgeChunkDO>lambdaQuery().eq(KnowledgeChunkDO::getDocId, docId));
+        scheduleService.deleteByDocId(docId);
         KnowledgeBaseDO base = baseMapper.selectById(document.getKbId());
         if (base != null && base.getCollectionName() != null) {
             vectorStoreService.deleteByDocument(com.zhixing.core.chunk.model.ChunkMetadata.builder()
@@ -233,7 +238,7 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
     }
 
     @Override
-    public void update(String docId, KnowledgeDocumentUpdateRequest request, String operatorId) {
+    public void update(String docId, KnowledgeDocumentUpdateRequest request) {
         KnowledgeDocumentDO document = documentMapper.selectById(docId);
         if (document == null) {
             throw new IllegalArgumentException("文档不存在: " + docId);
@@ -259,17 +264,21 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
         if (request.getScheduleCron() != null) {
             document.setScheduleCron(request.getScheduleCron());
         }
-        document.setUpdatedBy(operatorId);
+        document.setUpdatedBy(UserContext.getUsername());
         documentMapper.updateById(document);
+        scheduleService.upsertSchedule(documentMapper.selectById(docId));
     }
 
     @Override
-    public IPage<KnowledgeDocumentVO> page(String kbId, int current, int size, String status, String keyword) {
-        Page<KnowledgeDocumentDO> page = documentMapper.selectPage(new Page<>(current, size),
+    public IPage<KnowledgeDocumentVO> page(String kbId, KnowledgeDocumentPageRequest request) {
+        Page<KnowledgeDocumentDO> page = documentMapper.selectPage(
+                new Page<>(request.getCurrent(), request.getSize()),
                 Wrappers.<KnowledgeDocumentDO>lambdaQuery()
                         .eq(KnowledgeDocumentDO::getKbId, kbId)
-                        .eq(status != null && !status.isBlank(), KnowledgeDocumentDO::getStatus, status)
-                        .like(keyword != null && !keyword.isBlank(), KnowledgeDocumentDO::getDocName, keyword)
+                        .eq(request.getStatus() != null && !request.getStatus().isBlank(),
+                                KnowledgeDocumentDO::getStatus, request.getStatus())
+                        .like(request.getKeyword() != null && !request.getKeyword().isBlank(),
+                                KnowledgeDocumentDO::getDocName, request.getKeyword())
                         .orderByDesc(KnowledgeDocumentDO::getCreateTime));
         return page.convert(this::toVo);
     }
@@ -294,14 +303,15 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
     }
 
     @Override
-    public void enable(String docId, boolean value, String operatorId) {
+    public void enable(String docId, boolean value) {
         KnowledgeDocumentDO document = documentMapper.selectById(docId);
         if (document == null) {
             throw new IllegalArgumentException("文档不存在: " + docId);
         }
         document.setEnabled(value ? 1 : 0);
-        document.setUpdatedBy(operatorId);
+        document.setUpdatedBy(UserContext.getUsername());
         documentMapper.updateById(document);
+        scheduleService.syncScheduleIfExists(documentMapper.selectById(docId));
     }
 
     @Override

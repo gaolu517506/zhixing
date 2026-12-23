@@ -20,6 +20,7 @@ import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.zhixing.framework.convention.Result;
 import com.zhixing.framework.web.Results;
 import com.zhixing.knowledge.controller.request.KnowledgeBaseCreateRequest;
+import com.zhixing.knowledge.controller.request.KnowledgeBasePageRequest;
 import com.zhixing.knowledge.controller.request.KnowledgeBaseUpdateRequest;
 import com.zhixing.knowledge.controller.vo.KnowledgeBaseVO;
 import com.zhixing.knowledge.service.KnowledgeBaseService;
@@ -34,7 +35,6 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -50,13 +50,13 @@ public class KnowledgeBaseController {
 
     @PostMapping
     public Result<String> create(@RequestBody KnowledgeBaseCreateRequest request) {
-        return Results.success(knowledgeBaseService.create(request, "admin"));
+        return Results.success(knowledgeBaseService.create(request));
     }
 
     @PutMapping("/{kb-id}")
     public Result<Void> update(@PathVariable("kb-id") String kbId,
                                @RequestBody KnowledgeBaseUpdateRequest request) {
-        knowledgeBaseService.update(kbId, request, "admin");
+        knowledgeBaseService.update(kbId, request);
         return Results.success(null);
     }
 
@@ -72,10 +72,7 @@ public class KnowledgeBaseController {
     }
 
     @GetMapping
-    public Result<IPage<KnowledgeBaseVO>> page(
-            @RequestParam(value = "current", defaultValue = "1") int current,
-            @RequestParam(value = "size", defaultValue = "10") int size,
-            @RequestParam(value = "name", required = false) String name) {
-        return Results.success(knowledgeBaseService.page(current, size, name));
+    public Result<IPage<KnowledgeBaseVO>> page(KnowledgeBasePageRequest request) {
+        return Results.success(knowledgeBaseService.page(request));
     }
 }

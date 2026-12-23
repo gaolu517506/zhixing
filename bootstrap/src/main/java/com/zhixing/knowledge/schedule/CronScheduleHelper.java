@@ -16,7 +16,9 @@
 
 package com.zhixing.knowledge.schedule;
 
+import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.Date;
 
@@ -60,6 +62,30 @@ public class CronScheduleHelper {
             return true;
         } catch (IllegalArgumentException ex) {
             return false;
+        }
+    }
+
+    /**
+     * 相邻两次触发间隔是否小于 minSeconds（供定时拉取最小周期校验，语义与参考实现一致）。
+     */
+    public boolean isIntervalLessThan(String cronExpr, Date from, long minSeconds) {
+        if (cronExpr == null || cronExpr.isBlank() || from == null) {
+            return true;
+        }
+        try {
+            CronExpression expression = CronExpression.parse(cronExpr.trim());
+            LocalDateTime fromTime = LocalDateTime.ofInstant(from.toInstant(), ZoneId.systemDefault());
+            LocalDateTime first = expression.next(fromTime);
+            if (first == null) {
+                return true;
+            }
+            LocalDateTime second = expression.next(first);
+            if (second == null) {
+                return true;
+            }
+            return Duration.between(first, second).getSeconds() < minSeconds;
+        } catch (IllegalArgumentException ex) {
+            return true;
         }
     }
 }

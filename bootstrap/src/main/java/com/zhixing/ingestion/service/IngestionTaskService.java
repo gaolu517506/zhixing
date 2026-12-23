@@ -27,19 +27,20 @@ import com.zhixing.ingestion.domain.result.IngestionResult;
 import org.springframework.web.multipart.MultipartFile;
 
 /**
- * 采集任务服务契约：创建并同步执行、上传并同步执行、任务与节点查询。
+ * 采集任务服务契约：创建并同步执行、上传并同步执行、任务与节点查询；
+ * 操作人由服务层从登录上下文取（UserContext）。
  */
 public interface IngestionTaskService {
 
     /**
      * 创建并同步执行任务。
      */
-    IngestionResult create(IngestionTaskCreateRequest request, String operatorId);
+    IngestionResult create(IngestionTaskCreateRequest request);
 
     /**
      * 上传文件并同步执行任务（multipart part file）。
      */
-    IngestionResult upload(String pipelineId, MultipartFile file, String operatorId);
+    IngestionResult upload(String pipelineId, MultipartFile file);
 
     /**
      * 查询任务详情（含节点日志）。

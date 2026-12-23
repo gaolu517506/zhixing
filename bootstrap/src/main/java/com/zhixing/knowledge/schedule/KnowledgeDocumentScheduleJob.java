@@ -21,6 +21,7 @@ import java.util.List;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.zhixing.knowledge.config.KnowledgeScheduleProperties;
 import com.zhixing.knowledge.dao.entity.KnowledgeDocumentScheduleDO;
 import com.zhixing.knowledge.dao.mapper.KnowledgeDocumentScheduleMapper;
 

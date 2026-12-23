@@ -24,15 +24,15 @@ import com.zhixing.rag.controller.request.IntentNodeUpdateRequest;
 import com.zhixing.rag.controller.vo.IntentNodeTreeVO;
 
 /**
- * 意图树管理服务契约（endpoints.md §6）。
+ * 意图树管理服务契约（endpoints.md §6）：操作人由服务层从登录上下文取（UserContext）。
  */
 public interface IntentTreeService {
 
     List<IntentNodeTreeVO> trees();
 
-    String create(IntentNodeCreateRequest request, String operatorId);
+    String create(IntentNodeCreateRequest request);
 
-    void update(String id, IntentNodeUpdateRequest request, String operatorId);
+    void update(String id, IntentNodeUpdateRequest request);
 
     void delete(String id);
 

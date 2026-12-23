@@ -22,6 +22,7 @@ import java.util.List;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.zhixing.framework.context.UserContext;
 import com.zhixing.ingestion.controller.request.IngestionPipelineCreateRequest;
 import com.zhixing.ingestion.controller.request.IngestionPipelineNodeRequest;
 import com.zhixing.ingestion.controller.request.IngestionPipelineUpdateRequest;
@@ -56,22 +57,22 @@ public class IngestionPipelineServiceImpl implements IngestionPipelineService {
 
     @Override
     @Transactional
-    public IngestionPipelineVO create(IngestionPipelineCreateRequest request, String operatorId) {
+    public IngestionPipelineVO create(IngestionPipelineCreateRequest request) {
         validateNodes(request.getNodes());
         IngestionPipelineDO pipeline = IngestionPipelineDO.builder()
                 .name(request.getName())
                 .description(request.getDescription())
-                .createdBy(operatorId)
-                .updatedBy(operatorId)
+                .createdBy(UserContext.getUsername())
+                .updatedBy(UserContext.getUsername())
                 .build();
         pipelineMapper.insert(pipeline);
-        saveNodes(pipeline.getId(), request.getNodes(), operatorId);
+        saveNodes(pipeline.getId(), request.getNodes());
         return getById(pipeline.getId());
     }
 
     @Override
     @Transactional
-    public IngestionPipelineVO update(String id, IngestionPipelineUpdateRequest request, String operatorId) {
+    public IngestionPipelineVO update(String id, IngestionPipelineUpdateRequest request) {
         IngestionPipelineDO pipeline = pipelineMapper.selectById(id);
         if (pipeline == null) {
             throw new IllegalArgumentException("流水线不存在: " + id);
@@ -79,10 +80,10 @@ public class IngestionPipelineServiceImpl implements IngestionPipelineService {
         validateNodes(request.getNodes());
         pipeline.setName(request.getName());
         pipeline.setDescription(request.getDescription());
-        pipeline.setUpdatedBy(operatorId);
+        pipeline.setUpdatedBy(UserContext.getUsername());
         pipelineMapper.updateById(pipeline);
         jdbcTemplate.update("DELETE FROM t_ingestion_pipeline_node WHERE pipeline_id = ?", id);
-        saveNodes(id, request.getNodes(), operatorId);
+        saveNodes(id, request.getNodes());
         return getById(id);
     }
 
@@ -140,7 +141,7 @@ public class IngestionPipelineServiceImpl implements IngestionPipelineService {
         definition.resolveExecutionOrder();
     }
 
-    private void saveNodes(String pipelineId, List<IngestionPipelineNodeRequest> nodes, String operatorId) {
+    private void saveNodes(String pipelineId, List<IngestionPipelineNodeRequest> nodes) {
         if (nodes == null) {
             return;
         }
@@ -152,8 +153,8 @@ public class IngestionPipelineServiceImpl implements IngestionPipelineService {
                     .nextNodeId(node.getNextNodeId())
                     .settingsJson(node.getSettings() == null ? null : node.getSettings().toString())
                     .conditionJson(node.getCondition() == null ? null : node.getCondition().toString())
-                    .createdBy(operatorId)
-                    .updatedBy(operatorId)
+                    .createdBy(UserContext.getUsername())
+                    .updatedBy(UserContext.getUsername())
                     .build());
         }
     }

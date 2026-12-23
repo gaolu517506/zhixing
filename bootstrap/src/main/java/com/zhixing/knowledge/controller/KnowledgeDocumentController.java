@@ -24,6 +24,7 @@ import java.util.Map;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.zhixing.framework.convention.Result;
 import com.zhixing.framework.web.Results;
+import com.zhixing.knowledge.controller.request.KnowledgeDocumentPageRequest;
 import com.zhixing.knowledge.controller.request.KnowledgeDocumentUpdateRequest;
 import com.zhixing.knowledge.controller.request.KnowledgeDocumentUploadRequest;
 import com.zhixing.knowledge.controller.vo.IngestionSpecSchemaVO;
@@ -84,12 +85,12 @@ public class KnowledgeDocumentController {
     public Result<KnowledgeDocumentVO> upload(@PathVariable("kb-id") String kbId,
                                               @RequestPart(value = "file", required = false) MultipartFile file,
                                               KnowledgeDocumentUploadRequest request) {
-        return Results.success(documentService.upload(kbId, request, file, "admin"));
+        return Results.success(documentService.upload(kbId, request, file));
     }
 
     @PostMapping("/docs/{doc-id}/chunk")
     public Result<Void> chunk(@PathVariable("doc-id") String docId) {
-        documentService.triggerChunk(docId, "admin");
+        documentService.triggerChunk(docId);
         return Results.success(null);
     }
 
@@ -107,18 +108,15 @@ public class KnowledgeDocumentController {
     @PutMapping("/docs/{docId}")
     public Result<Void> update(@PathVariable("docId") String docId,
                                @RequestBody KnowledgeDocumentUpdateRequest request) {
-        documentService.update(docId, request, "admin");
+        documentService.update(docId, request);
         return Results.success(null);
     }
 
     @GetMapping("/{kb-id}/docs")
     public Result<IPage<KnowledgeDocumentVO>> page(
             @PathVariable("kb-id") String kbId,
-            @RequestParam(value = "current", defaultValue = "1") int current,
-            @RequestParam(value = "size", defaultValue = "10") int size,
-            @RequestParam(value = "status", required = false) String status,
-            @RequestParam(value = "keyword", required = false) String keyword) {
-        return Results.success(documentService.page(kbId, current, size, status, keyword));
+            KnowledgeDocumentPageRequest request) {
+        return Results.success(documentService.page(kbId, request));
     }
 
     @GetMapping("/docs/search")
@@ -130,7 +128,7 @@ public class KnowledgeDocumentController {
 
     @PatchMapping("/docs/{docId}/enable")
     public Result<Void> enable(@PathVariable("docId") String docId, @RequestParam("value") boolean value) {
-        documentService.enable(docId, value, "admin");
+        documentService.enable(docId, value);
         return Results.success(null);
     }
 

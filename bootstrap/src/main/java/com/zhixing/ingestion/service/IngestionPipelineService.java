@@ -22,19 +22,19 @@ import com.zhixing.ingestion.controller.request.IngestionPipelineUpdateRequest;
 import com.zhixing.ingestion.controller.vo.IngestionPipelineVO;
 
 /**
- * 摄取流水线管理服务契约。
+ * 摄取流水线管理服务契约：操作人由服务层从登录上下文取（UserContext）。
  */
 public interface IngestionPipelineService {
 
     /**
      * 创建流水线（含节点链表）。
      */
-    IngestionPipelineVO create(IngestionPipelineCreateRequest request, String operatorId);
+    IngestionPipelineVO create(IngestionPipelineCreateRequest request);
 
     /**
      * 更新流水线（nodes 全量替换）。
      */
-    IngestionPipelineVO update(String id, IngestionPipelineUpdateRequest request, String operatorId);
+    IngestionPipelineVO update(String id, IngestionPipelineUpdateRequest request);
 
     /**
      * 按 ID 查询（含节点）。

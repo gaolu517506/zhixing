@@ -26,6 +26,7 @@ import java.util.Map;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.zhixing.framework.context.UserContext;
 import com.zhixing.ingestion.controller.request.IngestionTaskCreateRequest;
 import com.zhixing.ingestion.controller.vo.IngestionTaskNodeVO;
 import com.zhixing.ingestion.controller.vo.IngestionTaskVO;
@@ -71,19 +72,15 @@ public class IngestionTaskServiceImpl implements IngestionTaskService {
     private final IngestionEngine ingestionEngine;
 
     @Override
-    public IngestionResult create(IngestionTaskCreateRequest request, String operatorId) {
+    public IngestionResult create(IngestionTaskCreateRequest request) {
         if (request.getPipelineId() == null || request.getPipelineId().isBlank()) {
             throw new IllegalArgumentException("pipelineId 必填");
         }
         if (request.getSource() == null || request.getSource().getType() == null) {
             throw new IllegalArgumentException("source 必填");
         }
-        SourceType sourceType = SourceType.of(request.getSource().getType());
-        if (sourceType == null) {
-            throw new IllegalArgumentException("未知来源类型: " + request.getSource().getType());
-        }
         DocumentSource source = DocumentSource.builder()
-                .type(sourceType)
+                .type(request.getSource().getType())
                 .location(request.getSource().getLocation())
                 .fileName(request.getSource().getFileName())
                 .credentials(request.getSource().getCredentials())
@@ -97,11 +94,11 @@ public class IngestionTaskServiceImpl implements IngestionTaskService {
                 .document(new StructuredDocument())
                 .metadata(metadata)
                 .build();
-        return runPipeline(request.getPipelineId(), context, operatorId);
+        return runPipeline(request.getPipelineId(), context);
     }
 
     @Override
-    public IngestionResult upload(String pipelineId, MultipartFile file, String operatorId) {
+    public IngestionResult upload(String pipelineId, MultipartFile file) {
         if (file == null || file.isEmpty()) {
             throw new IllegalArgumentException("上传文件不能为空");
         }
@@ -127,7 +124,7 @@ public class IngestionTaskServiceImpl implements IngestionTaskService {
                 .document(document)
                 .metadata(new LinkedHashMap<>())
                 .build();
-        return runPipeline(pipelineId, context, operatorId);
+        return runPipeline(pipelineId, context);
     }
 
     /**
@@ -186,7 +183,7 @@ public class IngestionTaskServiceImpl implements IngestionTaskService {
     /**
      * 执行流水线（任务行已插入 RUNNING → 引擎执行 → 回填终态）。
      */
-    private IngestionResult runPipeline(String pipelineId, IngestionContext context, String operatorId) {
+    private IngestionResult runPipeline(String pipelineId, IngestionContext context) {
         IngestionPipelineDO pipeline = pipelineMapper.selectById(pipelineId);
         if (pipeline == null) {
             throw new IllegalArgumentException("流水线不存在: " + pipelineId);
@@ -200,8 +197,8 @@ public class IngestionTaskServiceImpl implements IngestionTaskService {
                 .status(IngestionStatus.RUNNING.lower())
                 .chunkCount(0)
                 .startedAt(new Date())
-                .createdBy(operatorId)
-                .updatedBy(operatorId)
+                .createdBy(UserContext.getUsername())
+                .updatedBy(UserContext.getUsername())
                 .build();
         taskMapper.insert(task);
         context.setTaskId(task.getId());

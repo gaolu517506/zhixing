@@ -50,13 +50,13 @@ public class IngestionPipelineController {
 
     @PostMapping
     public Result<IngestionPipelineVO> create(@RequestBody IngestionPipelineCreateRequest request) {
-        return Results.success(pipelineService.create(request, "admin"));
+        return Results.success(pipelineService.create(request));
     }
 
     @PutMapping("/{id}")
     public Result<IngestionPipelineVO> update(@PathVariable("id") String id,
                                               @RequestBody IngestionPipelineUpdateRequest request) {
-        return Results.success(pipelineService.update(id, request, "admin"));
+        return Results.success(pipelineService.update(id, request));
     }
 
     @GetMapping("/{id}")

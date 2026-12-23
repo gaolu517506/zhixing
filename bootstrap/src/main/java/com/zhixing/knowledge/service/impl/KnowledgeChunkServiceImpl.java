@@ -28,8 +28,10 @@ import com.zhixing.core.chunk.model.ChunkDraft;
 import com.zhixing.core.chunk.model.ChunkMetadata;
 import com.zhixing.core.chunk.model.EmbeddedChunk;
 import com.zhixing.core.ingest.embed.ChunkEmbeddingService;
+import com.zhixing.framework.context.UserContext;
 import com.zhixing.knowledge.controller.request.KnowledgeChunkBatchRequest;
 import com.zhixing.knowledge.controller.request.KnowledgeChunkCreateRequest;
+import com.zhixing.knowledge.controller.request.KnowledgeChunkPageRequest;
 import com.zhixing.knowledge.controller.request.KnowledgeChunkUpdateRequest;
 import com.zhixing.knowledge.controller.vo.KnowledgeChunkVO;
 import com.zhixing.knowledge.dao.entity.KnowledgeBaseDO;
@@ -60,17 +62,17 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
     private final VectorStoreService vectorStoreService;
 
     @Override
-    public IPage<KnowledgeChunkVO> page(String docId, int current, int size, Integer enabled) {
-        Page<KnowledgeChunkDO> page = chunkMapper.selectPage(new Page<>(current, size),
+    public IPage<KnowledgeChunkVO> page(String docId, KnowledgeChunkPageRequest request) {
+        Page<KnowledgeChunkDO> page = chunkMapper.selectPage(new Page<>(request.getCurrent(), request.getSize()),
                 Wrappers.<KnowledgeChunkDO>lambdaQuery()
                         .eq(KnowledgeChunkDO::getDocId, docId)
-                        .eq(enabled != null, KnowledgeChunkDO::getEnabled, enabled)
+                        .eq(request.getEnabled() != null, KnowledgeChunkDO::getEnabled, request.getEnabled())
                         .orderByAsc(KnowledgeChunkDO::getChunkIndex));
         return page.convert(this::toVo);
     }
 
     @Override
-    public KnowledgeChunkVO create(String docId, KnowledgeChunkCreateRequest request, String operatorId) {
+    public KnowledgeChunkVO create(String docId, KnowledgeChunkCreateRequest request) {
         KnowledgeDocumentDO document = requireDocument(docId);
         String content = request.getContent() == null ? "" : request.getContent();
         KnowledgeChunkDO entity = KnowledgeChunkDO.builder()
@@ -83,7 +85,7 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
                 .tokenCount(tokenCount(content))
                 .embeddingText(content)
                 .enabled(1)
-                .createdBy(operatorId)
+                .createdBy(UserContext.getUsername())
                 .build();
         if (request.getChunkId() != null && !request.getChunkId().isBlank()) {
             entity.setId(request.getChunkId());
@@ -94,7 +96,7 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
     }
 
     @Override
-    public void update(String docId, String chunkId, KnowledgeChunkUpdateRequest request, String operatorId) {
+    public void update(String docId, String chunkId, KnowledgeChunkUpdateRequest request) {
         KnowledgeChunkDO entity = requireChunk(docId, chunkId);
         if (request.getContent() != null) {
             entity.setContent(request.getContent());
@@ -103,7 +105,7 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
             entity.setTokenCount(tokenCount(request.getContent()));
             entity.setEmbeddingText(request.getContent());
         }
-        entity.setUpdatedBy(operatorId);
+        entity.setUpdatedBy(UserContext.getUsername());
         chunkMapper.updateById(entity);
         embedAndUpsert(requireDocument(docId), entity);
     }
@@ -116,22 +118,22 @@ public class KnowledgeChunkServiceImpl implements KnowledgeChunkService {
     }
 
     @Override
-    public void enable(String docId, String chunkId, boolean value, String operatorId) {
+    public void enable(String docId, String chunkId, boolean value) {
         KnowledgeChunkDO entity = requireChunk(docId, chunkId);
         entity.setEnabled(value ? 1 : 0);
-        entity.setUpdatedBy(operatorId);
+        entity.setUpdatedBy(UserContext.getUsername());
         chunkMapper.updateById(entity);
     }
 
     @Override
-    public void batchEnable(String docId, boolean value, KnowledgeChunkBatchRequest request, String operatorId) {
+    public void batchEnable(String docId, boolean value, KnowledgeChunkBatchRequest request) {
         List<String> chunkIds = request == null || request.getChunkIds() == null || request.getChunkIds().isEmpty()
                 ? null : request.getChunkIds();
         for (KnowledgeChunkDO chunk : chunkMapper.selectList(Wrappers.<KnowledgeChunkDO>lambdaQuery()
                 .eq(KnowledgeChunkDO::getDocId, docId)
                 .in(chunkIds != null, KnowledgeChunkDO::getId, chunkIds))) {
             chunk.setEnabled(value ? 1 : 0);
-            chunk.setUpdatedBy(operatorId);
+            chunk.setUpdatedBy(UserContext.getUsername());
             chunkMapper.updateById(chunk);
         }
     }

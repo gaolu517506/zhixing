@@ -18,11 +18,13 @@ package com.zhixing.ingestion.controller.request;
 
 import java.util.Map;
 
+import com.zhixing.rag.controller.request.DocumentSourceRequest;
+
 import lombok.Data;
 
 /**
  * 创建采集任务请求（endpoints.md §10.2 契约：pipelineId + source + metadata + vectorSpaceId）。
- * source 三种 JSON 形态（type/location/fileName/credentials）以嵌套类承接。
+ * source 为契约请求类 DocumentSourceRequest（rag/controller/request，车道表跨包例外）。
  */
 @Data
 public class IngestionTaskCreateRequest {
@@ -30,27 +32,14 @@ public class IngestionTaskCreateRequest {
     /** 流水线 ID */
     private String pipelineId;
 
-    /** 文档源 */
-    private SourceRequest source;
+    /** 文档来源（type/location/fileName/credentials） */
+    private DocumentSourceRequest source;
 
     /** 任务扩展元数据（indexer metadataFields 取值来源） */
     private Map<String, Object> metadata;
 
     /** 向量空间 ID（logicalName/namespace） */
     private VectorSpaceId vectorSpaceId;
-
-    /** 文档源请求（type: file/url/feishu） */
-    @Data
-    public static class SourceRequest {
-
-        private String type;
-
-        private String location;
-
-        private String fileName;
-
-        private Map<String, String> credentials;
-    }
 
     /** 向量空间 ID */
     @Data

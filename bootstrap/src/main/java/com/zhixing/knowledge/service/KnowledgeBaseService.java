@@ -18,21 +18,22 @@ package com.zhixing.knowledge.service;
 
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.zhixing.knowledge.controller.request.KnowledgeBaseCreateRequest;
+import com.zhixing.knowledge.controller.request.KnowledgeBasePageRequest;
 import com.zhixing.knowledge.controller.request.KnowledgeBaseUpdateRequest;
 import com.zhixing.knowledge.controller.vo.KnowledgeBaseVO;
 
 /**
- * 知识库管理服务契约（endpoints.md §5.1）。
+ * 知识库管理服务契约（endpoints.md §5.1）：操作人由服务层从登录上下文取（UserContext）。
  */
 public interface KnowledgeBaseService {
 
-    String create(KnowledgeBaseCreateRequest request, String operatorId);
+    String create(KnowledgeBaseCreateRequest request);
 
-    void update(String kbId, KnowledgeBaseUpdateRequest request, String operatorId);
+    void update(String kbId, KnowledgeBaseUpdateRequest request);
 
     void delete(String kbId);
 
     KnowledgeBaseVO getById(String kbId);
 
-    IPage<KnowledgeBaseVO> page(int current, int size, String name);
+    IPage<KnowledgeBaseVO> page(KnowledgeBasePageRequest request);
 }

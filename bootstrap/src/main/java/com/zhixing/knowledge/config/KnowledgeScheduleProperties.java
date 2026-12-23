@@ -14,7 +14,7 @@
  * limitations under the License.
  */
 
-package com.zhixing.knowledge.schedule;
+package com.zhixing.knowledge.config;
 
 import lombok.Data;
 
@@ -23,6 +23,7 @@ import org.springframework.stereotype.Component;
 
 /**
  * 知识库定时摄取调度配置（rag.knowledge.schedule.*，config.md §6.8）。
+ * 契约包位：knowledge/config（structure.md §3.1 包树）。
  */
 @Data
 @Component

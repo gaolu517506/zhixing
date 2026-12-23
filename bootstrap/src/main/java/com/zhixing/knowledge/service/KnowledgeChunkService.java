@@ -19,23 +19,25 @@ package com.zhixing.knowledge.service;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.zhixing.knowledge.controller.request.KnowledgeChunkBatchRequest;
 import com.zhixing.knowledge.controller.request.KnowledgeChunkCreateRequest;
+import com.zhixing.knowledge.controller.request.KnowledgeChunkPageRequest;
 import com.zhixing.knowledge.controller.request.KnowledgeChunkUpdateRequest;
 import com.zhixing.knowledge.controller.vo.KnowledgeChunkVO;
 
 /**
- * 分块管理服务契约（endpoints.md §5.3：更新后重嵌入、启停、批量启停）。
+ * 分块管理服务契约（endpoints.md §5.3：更新后重嵌入、启停、批量启停）；
+ * 操作人由服务层从登录上下文取（UserContext）。
  */
 public interface KnowledgeChunkService {
 
-    IPage<KnowledgeChunkVO> page(String docId, int current, int size, Integer enabled);
+    IPage<KnowledgeChunkVO> page(String docId, KnowledgeChunkPageRequest request);
 
-    KnowledgeChunkVO create(String docId, KnowledgeChunkCreateRequest request, String operatorId);
+    KnowledgeChunkVO create(String docId, KnowledgeChunkCreateRequest request);
 
-    void update(String docId, String chunkId, KnowledgeChunkUpdateRequest request, String operatorId);
+    void update(String docId, String chunkId, KnowledgeChunkUpdateRequest request);
 
     void delete(String docId, String chunkId);
 
-    void enable(String docId, String chunkId, boolean value, String operatorId);
+    void enable(String docId, String chunkId, boolean value);
 
-    void batchEnable(String docId, boolean value, KnowledgeChunkBatchRequest request, String operatorId);
+    void batchEnable(String docId, boolean value, KnowledgeChunkBatchRequest request);
 }

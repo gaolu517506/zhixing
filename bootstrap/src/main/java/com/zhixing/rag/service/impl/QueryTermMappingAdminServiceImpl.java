@@ -19,7 +19,9 @@ package com.zhixing.rag.service.impl;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.zhixing.framework.context.UserContext;
 import com.zhixing.rag.controller.request.QueryTermMappingCreateRequest;
+import com.zhixing.rag.controller.request.QueryTermMappingPageRequest;
 import com.zhixing.rag.controller.request.QueryTermMappingUpdateRequest;
 import com.zhixing.rag.controller.vo.QueryTermMappingVO;
 import com.zhixing.rag.dao.entity.QueryTermMappingDO;
@@ -40,12 +42,13 @@ public class QueryTermMappingAdminServiceImpl implements QueryTermMappingAdminSe
     private final QueryTermMappingMapper mappingMapper;
 
     @Override
-    public IPage<QueryTermMappingVO> page(int current, int size, String keyword) {
-        Page<QueryTermMappingDO> page = mappingMapper.selectPage(new Page<>(current, size),
+    public IPage<QueryTermMappingVO> page(QueryTermMappingPageRequest request) {
+        Page<QueryTermMappingDO> page = mappingMapper.selectPage(
+                new Page<>(request.getCurrent(), request.getSize()),
                 Wrappers.<QueryTermMappingDO>lambdaQuery()
-                        .and(keyword != null && !keyword.isBlank(), wrapper -> wrapper
-                                .like(QueryTermMappingDO::getSourceTerm, keyword)
-                                .or().like(QueryTermMappingDO::getTargetTerm, keyword))
+                        .and(request.getKeyword() != null && !request.getKeyword().isBlank(), wrapper -> wrapper
+                                .like(QueryTermMappingDO::getSourceTerm, request.getKeyword())
+                                .or().like(QueryTermMappingDO::getTargetTerm, request.getKeyword()))
                         .orderByDesc(QueryTermMappingDO::getPriority));
         return page.convert(this::toVo);
     }
@@ -57,7 +60,7 @@ public class QueryTermMappingAdminServiceImpl implements QueryTermMappingAdminSe
     }
 
     @Override
-    public String create(QueryTermMappingCreateRequest request, String operatorId) {
+    public String create(QueryTermMappingCreateRequest request) {
         if (request.getSourceTerm() == null || request.getSourceTerm().isBlank()
                 || request.getTargetTerm() == null || request.getTargetTerm().isBlank()) {
             throw new IllegalArgumentException("sourceTerm 与 targetTerm 必填");
@@ -69,15 +72,15 @@ public class QueryTermMappingAdminServiceImpl implements QueryTermMappingAdminSe
                 .priority(request.getPriority() == null ? 100 : request.getPriority())
                 .enabled(request.getEnabled() == null || request.getEnabled() ? 1 : 0)
                 .remark(request.getRemark())
-                .createBy(operatorId)
-                .updateBy(operatorId)
+                .createBy(UserContext.getUsername())
+                .updateBy(UserContext.getUsername())
                 .build();
         mappingMapper.insert(entity);
         return entity.getId();
     }
 
     @Override
-    public void update(String id, QueryTermMappingUpdateRequest request, String operatorId) {
+    public void update(String id, QueryTermMappingUpdateRequest request) {
         QueryTermMappingDO entity = mappingMapper.selectById(id);
         if (entity == null) {
             throw new IllegalArgumentException("词映射不存在: " + id);
@@ -88,7 +91,7 @@ public class QueryTermMappingAdminServiceImpl implements QueryTermMappingAdminSe
         if (request.getPriority() != null) entity.setPriority(request.getPriority());
         if (request.getEnabled() != null) entity.setEnabled(request.getEnabled() ? 1 : 0);
         if (request.getRemark() != null) entity.setRemark(request.getRemark());
-        entity.setUpdateBy(operatorId);
+        entity.setUpdateBy(UserContext.getUsername());
         mappingMapper.updateById(entity);
     }
 

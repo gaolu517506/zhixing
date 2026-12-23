@@ -52,13 +52,13 @@ public class IngestionTaskController {
 
     @PostMapping
     public Result<IngestionResult> create(@RequestBody IngestionTaskCreateRequest request) {
-        return Results.success(taskService.create(request, "admin"));
+        return Results.success(taskService.create(request));
     }
 
     @PostMapping("/upload")
     public Result<IngestionResult> upload(@RequestParam("pipelineId") String pipelineId,
                                           @RequestParam("file") MultipartFile file) {
-        return Results.success(taskService.upload(pipelineId, file, "admin"));
+        return Results.success(taskService.upload(pipelineId, file));
     }
 
     @GetMapping("/{id}")
