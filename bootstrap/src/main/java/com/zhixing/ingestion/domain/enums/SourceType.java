@@ -16,8 +16,12 @@
 
 package com.zhixing.ingestion.domain.enums;
 
+import com.fasterxml.jackson.annotation.JsonCreator;
+import com.fasterxml.jackson.annotation.JsonValue;
+
 /**
- * 摄取来源类型（契约 JSON 值小写 file/url/feishu）。
+ * 摄取来源类型（契约 JSON 值小写 file/url/feishu，endpoints.md §10.2；
+ * ST-7 DocumentSourceRequest 认领的必要配套：type 字段按契约 JSON 值序列化）。
  */
 public enum SourceType {
 
@@ -26,23 +30,26 @@ public enum SourceType {
     FEISHU;
 
     /**
-     * 按契约 JSON 值解析（大小写不敏感）；未识别返回 null。
+     * 契约 JSON 值（小写）。
      */
+    @JsonValue
+    public String lower() {
+        return name().toLowerCase();
+    }
+
+    /**
+     * 按契约 JSON 值解析（大小写不敏感）；未识别抛 IllegalArgumentException，
+     * 经 @JsonCreator 由 Jackson 转为请求体不可读错误。
+     */
+    @JsonCreator
     public static SourceType of(String raw) {
         if (raw == null) {
-            return null;
+            throw new IllegalArgumentException("来源类型不能为空");
         }
         try {
             return valueOf(raw.trim().toUpperCase());
         } catch (IllegalArgumentException ex) {
-            return null;
+            throw new IllegalArgumentException("未知来源类型: " + raw);
         }
-    }
-
-    /**
-     * 小写契约串。
-     */
-    public String lower() {
-        return name().toLowerCase();
     }
 }
